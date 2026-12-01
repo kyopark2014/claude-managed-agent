@@ -1,0 +1,21 @@
+{
+  "projectName": "claude-managed-agent",
+  "region": "us-west-2",
+  "local_auth_bypass": true,
+  "default_model": "Claude 5.0 Sonnet",
+  "claude_managed_agent_id": "agent_01R38gWjuMrQbUwhZCgNJsV3",
+  "claude_managed_environment_id": "arn:aws:bedrock:us-west-2:262976740991:project/default/anthropic-self-hosted",
+  "claude_managed_role_arn": "arn:aws:iam::262976740991:role/service-role/AmazonBedrockClaudeManagedAgentsServiceRole-cmaui",
+  "claude_managed_system": "You are a helpful autonomous coding assistant running on Claude Managed Agents for Amazon Bedrock.",
+  "accountId": "262976740991",
+  "installed_at": "2026-12-01T18:10:21.020989Z",
+  "default_bedrock_model_id": "us.anthropic.claude-sonnet-5",
+  "claude_managed_api_role_arn": "arn:aws:iam::262976740991:role/service-role/AmazonBedrockClaudeManagedAgentsServiceRole-cmaui",
+  "agentcore_websearch_gateway_name": "gateway-websearch",
+  "agentcore_websearch_gateway_region": "us-west-2",
+  "agentcore_websearch_gateway_id": "gateway-websearch-3n8rosuhid",
+  "agentcore_websearch_gateway_url": "https://gateway-websearch-3n8rosuhid.gateway.bedrock-agentcore.us-west-2.amazonaws.com/mcp",
+  "agentcore_websearch_gateway_role": "arn:aws:iam::262976740991:role/role-agentcore-gateway-websearch-for-agent-skills",
+  "s3_bucket": "storage-for-rag-project-262976740991-us-west-2",
+  "agentcore_websearch_gateway_arn": "arn:aws:bedrock-agentcore:us-west-2:262976740991:gateway/gateway-websearch-3n8rosuhid"
+}

@@ -228,3 +228,9 @@ claude-managed-agent/
 - Managed Agents는 상태형 세션이라 Anthropic 호스팅 경로의 ZDR/HIPAA BAA와는 별도 정책이 적용될 수 있습니다. Bedrock 데이터 처리는 AWS 문서를 따릅니다.
 - UI의 RAG/도면/그래프 등은 stub입니다. 채팅 + Managed Agents + Skill 주입 + Gateway MCP가 핵심입니다.
 - Skill 스크립트(`skills/*/scripts`)가 샌드박스에 없으면 모델이 로컬 경로를 실행하지 못할 수 있습니다. S3/Runtime 마운트를 추가하면 스크립트까지 실행 가능합니다.
+
+## 실행 결과
+
+아래와 같이 last30days와 같은 Skills을 Claude Managed Agent를 이용할 수 있습니다.
+
+<img width="1261" height="588" alt="image" src="https://github.com/user-attachments/assets/9748efd3-bc1e-4aa0-a673-9d3b250059bd" />

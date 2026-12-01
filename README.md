@@ -31,6 +31,21 @@ Customer AWS account (IAM role, optional AgentCore Runtime)
 
 Anthropic이 Claude에 맞춰 튜닝한 **매니지드 에이전트 하네스**입니다. 직접 agent loop·sandbox·툴 실행 인프라를 만들지 않아도 됩니다.
 
+### 특징
+
+| 특징 | 설명 |
+|------|------|
+| **Agent loop 운영 부담 감소** | 계획·툴 호출·재시도·컨텍스트 관리를 AWS/Anthropic이 운영. LangGraph 루프를 직접 유지할 필요가 적음 |
+| **Claude에 맞춘 하네스** | Anthropic이 Claude 동작에 맞게 튜닝한 에이전트 런타임 (모델 무관의 AgentCore 호스팅과 역할이 다름) |
+| **장기·다단계 작업** | 상태형 Session으로 긴 자율 작업(코드 작성·실행·조사·현대화 등)에 유리 |
+| **AWS 계정 안에서 통제** | 도구/코드 실행은 고객 계정, IAM·CloudTrail·CloudWatch로 접근·감사 |
+| **추가 서비스 요금 없음 (Preview)** | CMA 자체 요금 없이 Claude 모델 사용량 + 사용한 AWS 리소스만 과금 |
+| **AgentCore Runtime cold start 회피** | 루프는 Bedrock CMA에서 동작. Runtime을 environment로 붙이지 않으면 Runtime 특유의 마이크로VM cold start가 없음 |
+| **선택적 확장** | 필요할 때만 AgentCore Gateway(MCP)·Runtime(샌드박스)·EventBridge 등을 연결 |
+| **로컬 UI + 매니지드 실행** | 이 프로젝트처럼 UI는 로컬에 두고, 에이전트 실행만 CMA에 맡길 수 있음 |
+
+참고로 AgentCore **Code Interpreter**는 별도 제품이고, CMA 기본 경로의 bash/파일 도구로 코드를 실행합니다.
+
 ### 핵심 개념
 
 | 개념 | 설명 |
@@ -143,7 +158,9 @@ SDK로 agent 생성이 실패하면 콘솔에서 agent를 만든 뒤 `claude_man
 
 `arn:aws:bedrock:{region}:{account}:project/default/anthropic-self-hosted`
 
-## Skills / MCP 사용법
+## Skills / MCP / 모델 사용법
+
+흐름: UI 선택 → `chat.run_agent` → `claude_agent.run_managed_session`.
 
 `agent-skills`와 달리 **Task 체크박스 → 로컬 LangGraph 도구**가 아니라, Claude Managed Agents(Bedrock) 규칙에 맞춰 붙입니다.
 
@@ -153,15 +170,80 @@ SDK로 agent 생성이 실패하면 콘솔에서 agent를 만든 뒤 `claude_man
 | MCP | 로컬 stdio / HTTP MCP | **AgentCore Gateway만** (`type: aws_agentcore_gateway`) |
 | 내장 웹도구 | 모델/툴에 따라 가능 | Bedrock CMA는 `web_fetch` / `web_search` **미지원** (400) |
 
-### Skills
+진입점:
 
-1. `application/skills/` 에 `agent-skills` 스킬 패키지를 복사해 두었습니다 (`skills.list` 포함).
-2. UI에서 Skill을 체크하면 해당 `SKILL.md`가 이번 턴 프롬프트에 첨부됩니다.
-3. 샌드박스에 파일을 마운트하려면 (선택) S3 mount / AgentCore Runtime V2가 필요합니다.  
-   - Agent `skills`: `{type: s3_mount, s3_uri, region, mount_path}`  
-   - 또는 `{type: sandbox_path, path: "/mnt/skills"}`
+```python
+# application/chat.py
+result = claude_agent.run_managed_session(
+    text_prompt,
+    model_name=model_name,
+    skill_list=skill_list or [],
+    mcp_servers=mcp_servers or [],
+)
+```
 
-예시 (프롬프트 주입 — 현재 기본 동작):
+| 바꾸고 싶은 것 | 고칠 곳 | 런타임 반영 |
+|---|---|---|
+| 모델 목록/매핑 | `MODEL_MAP` (`claude_agent.py`) | 세션 `agent_with_overrides.model` |
+| Skill | `skills/<name>/SKILL.md` + `skills.list` | 프롬프트에 `SKILL.md` 주입 |
+| MCP | `GATEWAY_MCP_MAP` + `config.json` ARN + `mcp.list` | 세션 `mcp_servers` + `mcp_toolset` |
+
+### 모델 바꾸기
+
+표시 이름 → Bedrock inference profile ID:
+
+```python
+# application/claude_agent.py
+MODEL_MAP: dict[str, str] = {
+    "Claude 5.5 Opus": "us.anthropic.claude-opus-5-5",
+    "Claude 5.5 Sonnet": "us.anthropic.claude-sonnet-5-5",
+    "Claude 5.0 Sonnet": "us.anthropic.claude-sonnet-5",
+    # ...
+}
+
+def resolve_model_id(model_name: str | None) -> str:
+    if not model_name:
+        return MODEL_MAP[DEFAULT_MODEL_NAME]
+    return MODEL_MAP.get(model_name, MODEL_MAP[DEFAULT_MODEL_NAME])
+```
+
+세션 생성 시 `agent_with_overrides`로 모델을 덮어씁니다:
+
+```python
+# application/claude_agent.py — _session_create_kwargs
+overrides = {
+    "type": "agent_with_overrides",
+    "id": agent_ref,
+}
+if model_name:
+    overrides["model"] = resolve_model_id(model_name)
+```
+
+**추가 절차**
+
+1. `MODEL_MAP`에 `"표시이름": "us.anthropic...."` 추가
+2. UI 목록은 `application/api/routes_config.py`의 `MODELS = list(MODEL_MAP.keys())`가 자동 반영
+3. Task에서 Model 선택 → `run_agent(..., model_name=...)`로 전달
+
+기본값은 `config.json`의 `default_model` / `default_bedrock_model_id`입니다.
+
+### Skill 추가
+
+현재는 샌드박스 마운트 대신 **선택 스킬의 `SKILL.md`를 프롬프트에 주입**합니다.
+
+```python
+# application/managed_capabilities.py
+def build_skill_prompt_block(skill_names: list[str] | None) -> str:
+    ...
+    for name in names:
+        body = read_skill_markdown(name)  # skills/<name>/SKILL.md
+        parts.append(f"\n### skill:{name}\n{body}\n")
+
+# application/claude_agent.py
+turn_prompt = managed_capabilities.compose_prompt_with_skills(prompt, skill_list)
+```
+
+예시 (프롬프트 주입):
 
 ```text
 사용자 질문
@@ -171,11 +253,38 @@ SDK로 agent 생성이 실패하면 콘솔에서 agent를 만든 뒤 `claude_man
 (SKILL.md 내용)
 ```
 
-### MCP
+**추가 절차**
 
-Bedrock CMA MCP는 **AgentCore Gateway ARN**만 받습니다.
+1. `application/skills/<이름>/SKILL.md` 생성 (또는 `agent-skills`에서 복사 — installer가 동기화)
+2. `application/skills.list`에 `<이름>` 한 줄 추가 → UI Skill 체크박스에 노출
+3. Task에서 체크 → `skill_list=["korea-weather"]`처럼 `run_managed_session`에 전달
+
+선택: 샌드박스에 파일을 마운트하려면 S3 mount / AgentCore Runtime V2가 필요합니다.
+
+- Agent `skills`: `{type: s3_mount, s3_uri, region, mount_path}`
+- 또는 `{type: sandbox_path, path: "/mnt/skills"}`
+
+### MCP 추가
+
+Bedrock CMA MCP는 **AgentCore Gateway ARN**만 받습니다. UI 이름 → config 키 매핑:
 
 ```python
+# application/managed_capabilities.py
+GATEWAY_MCP_MAP: dict[str, dict[str, str]] = {
+    "websearch": {
+        "arn_key": "agentcore_websearch_gateway_arn",
+        "id_key": "agentcore_websearch_gateway_id",
+        "url_key": "agentcore_websearch_gateway_url",
+        "name_key": "agentcore_websearch_gateway_name",
+        "default_name": "websearch",
+    },
+}
+```
+
+선택 시 Gateway MCP 객체 + `mcp_toolset` 생성:
+
+```python
+# resolve_gateway_mcp_servers → 세션 overrides
 mcp_servers=[{
   "type": "aws_agentcore_gateway",
   "name": "websearch",
@@ -187,18 +296,27 @@ tools=[
 ]
 ```
 
-- installer가 형제 프로젝트 `agent-skills`에서 **skills 패키지 + skills.list**를 동기화하고, `config.json`의 websearch Gateway ARN을 가져옵니다.
-- CMA 실행 역할에 `bedrock-agentcore:InvokeGateway` / `InvokeWebSearch`가 있어야 Gateway MCP가 403 없이 붙습니다 (installer가 정책에 포함).
-- UI에서 `websearch`를 체크하면 세션을 `agent_with_overrides`로 열어 해당 Gateway MCP를 켭니다.
-- `use-aws`, `memory`, `tavily` 같은 **로컬 stdio MCP**는 Bedrock CMA에 직접 붙일 수 없습니다. Gateway로 올린 뒤 `managed_capabilities.GATEWAY_MCP_MAP` / `config.json`에 ARN을 추가하세요.
+**추가 절차** (예: 새 Gateway MCP `weather`)
+
+1. Gateway를 만들고 `config.json`에 ARN 저장  
+   `"agentcore_weather_gateway_arn": "arn:aws:bedrock-agentcore:...:gateway/..."`
+2. `GATEWAY_MCP_MAP`에 `"weather": {"arn_key": "...", ...}` 추가
+3. `application/mcp.list`에 `weather` 추가 (주석 `#` 제거)
+4. CMA 실행 role에 `bedrock-agentcore:InvokeGateway` 권한 확인 (installer 정책에 포함)
+5. UI에서 체크 → `mcp_servers=["weather"]` → 세션 overrides에 붙음
+
+참고:
+
+- installer가 형제 프로젝트 `agent-skills`에서 **skills 패키지 + skills.list**를 동기화하고, websearch Gateway ARN을 `config.json`에 가져옵니다.
+- `use-aws`, `memory`, `tavily` 같은 **로컬 stdio MCP**는 Bedrock CMA에 직접 붙일 수 없습니다. Gateway로 올린 뒤 위 절차를 따르세요.
 
 ### UI에서 쓰는 순서
 
-1. Task 사이드바에서 **Skills** / **MCP** 체크
+1. Task 사이드바에서 **Model** / **Skills** / **MCP** 선택
 2. 메시지 전송
 3. 서버 로그에 `Skills attached: …`, `MCP selected: …` 가 보이면 반영된 것입니다
 
-관련 코드: `application/managed_capabilities.py`, `application/claude_agent.py`, `application/skills/`, `application/mcp.list`
+관련 코드: `application/managed_capabilities.py`, `application/claude_agent.py`, `application/chat.py`, `application/api/routes_config.py`, `application/skills/`, `application/mcp.list`
 
 ## 디렉터리
 

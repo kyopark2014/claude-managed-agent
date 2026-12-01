@@ -1,7 +1,7 @@
 # Claude Managed Agents (Amazon Bedrock)
 
 로컬 Web UI + **Claude Managed Agents for Amazon Bedrock** 연동 프로젝트입니다.  
-UI는 `agent-skills`의 FastAPI + React 셸을 가져왔고, Agent 루프는 로컬 LangGraph 대신 AWS가 운영하는 Claude Managed Agents에서 실행합니다.
+UI는 FastAPI + React 셸을 구성하고, Agent 루프는 로컬 LangGraph 대신 AWS가 운영하는 Claude Managed Agents로 실행합니다.
 
 ### 왜 이 구성을 쓰나요?
 

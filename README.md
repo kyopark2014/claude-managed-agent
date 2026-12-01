@@ -3,7 +3,22 @@
 로컬 Web UI + **Claude Managed Agents for Amazon Bedrock** 연동 프로젝트입니다.  
 UI는 `agent-skills`의 FastAPI + React 셸을 가져왔고, Agent 루프는 로컬 LangGraph 대신 AWS가 운영하는 Claude Managed Agents에서 실행합니다.
 
-> Preview (2026-12-01 발표). 추가 서비스 요금 없음 — Claude 모델 사용량과 사용한 AWS 리소스만 과금.
+### 왜 이 구성을 쓰나요?
+
+Anthropic이 Claude에 맞춰 튜닝한 **매니지드 에이전트 하네스**를 AWS Bedrock이 운영하는 서비스로, agent loop·세션·툴 오케스트레이션을 직접 구현·호스팅하지 않아도 긴 자율 작업을 돌릴 수 있습니다. (AgentCore Runtime 호스팅이나 로컬 LangGraph 루프와는 별개입니다.)
+
+긴 다단계 에이전트 작업(코드 작성·실행, 조사, 현대화 등)을 할 때 **루프·재시도·컨텍스트 관리를 직접 짜고 운영하는 비용**이 큽니다. CMA를 쓰면 앱은 UI·권한·Skill/MCP 연결에 집중하고, 실행은 Bedrock에 맡길 수 있습니다.
+
+이 프로젝트를 쓰면 좋은 점:
+
+- **운영 부담 감소** — agent loop를 LangGraph 등으로 직접 유지하지 않아도 됨
+- **Claude에 맞춘 실행** — 모델 무관 호스팅이 아니라 Claude용 매니지드 하네스
+- **AWS 통제 유지** — IAM·CloudTrail·CloudWatch, 도구는 고객 계정에서 실행
+- **빠른 시작 / Preview 요금** — CMA 자체 추가 요금 없이 모델·사용한 AWS 리소스만
+- **로컬 UI + 매니지드 백엔드** — 익숙한 `agent-skills` UI로 Skill/MCP를 고르고, 실행만 CMA 세션으로
+- **Runtime cold start 회피(기본)** — AgentCore Runtime을 붙이지 않으면 그 특유의 기동 지연이 없음
+
+> Preview (2026-12-01 발표). Claude Managed Agents 추가 서비스 요금 없음 — Claude 모델 사용량과 사용한 AWS 리소스만 과금.
 
 ## 아키텍처
 
@@ -56,7 +71,7 @@ Anthropic이 Claude에 맞춰 튜닝한 **매니지드 에이전트 하네스**�
 | **Events** | 사용자 메시지·툴 결과·상태 (SSE) |
 
 내장 도구: Bash, 파일 읽기/쓰기/편집, MCP(AgentCore Gateway).  
-Bedrock CMA에서는 Anthropic 호스팅의 `web_search` / `web_fetch` 내장 도구가 **미지원**이라, 웹 검색은 AgentCore Gateway `websearch` MCP로 대체합니다. (상세: [Skills / MCP 사용법](#skills--mcp-사용법))
+Bedrock CMA에서는 Anthropic 호스팅의 `web_search` / `web_fetch` 내장 도구가 **미지원**이라, 웹 검색은 AgentCore Gateway `websearch` MCP로 대체합니다. (상세: [Skills / MCP / 모델 사용법](#skills--mcp--모델-사용법))
 
 ### AWS에서의 제공 형태
 
@@ -79,6 +94,50 @@ Bedrock 버전 특징:
 - **AgentCore**: 모델 무관 플랫폼. 이 프로젝트의 *실행 환경*으로 쓸 수 있음.
 - **Bedrock Managed Agents for OpenAI**: OpenAI 전용 preview (`/openai/v1/agents/sessions`). Claude 제품과 별개.
 - **Messages API / 로컬 LangGraph**: 직접 루프를 짤 때. 장기·다단계 자율 작업에는 Managed Agents가 유리.
+
+### VPC 접근 제한
+
+**부분적으로 가능합니다.** “CMA 서비스 전체를 VPC 안에 가둔다”와 “도구 실행 환경을 VPC로 제한한다”는 다릅니다.
+
+| 대상 | VPC 제한 |
+|------|----------|
+| Agent 루프·세션·모델 호출 (Bedrock CMA) | 고객 VPC에 넣지 않음. **IAM**으로 접근 제어 |
+| bash/파일 도구 샌드박스 | **AgentCore Runtime을 environment로 붙이면** `networkMode: VPC` + subnet/SG로 제한 가능 |
+| AgentCore Gateway / Runtime API | VPC 엔드포인트(PrivateLink)로 **사설망에서만** 호출 가능 |
+
+이 프로젝트는 Runtime 없이 `anthropic-self-hosted` environment를 쓰므로, **도구 쪽 VPC 네트워크 제한은 적용되어 있지 않습니다.** 사설 DB·내부 API만 닿게 하려면 AgentCore Runtime을 VPC 모드로 연결해야 합니다.
+
+Runtime VPC 모드 참고:
+
+- 기본값은 인터넷 없음(같은 VPC 리소스만). 외부 출력이 필요하면 private subnet + NAT 등으로 따로 엽니다.
+- AgentCore가 ENI를 만들고, security group으로 도달 가능한 대상을 제한합니다.
+- 문서: [Configure AgentCore for VPC](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/agentcore-vpc.html)
+
+### `anthropic-self-hosted` environment란?
+
+이 프로젝트가 기본으로 쓰는 environment ID입니다.
+
+```text
+arn:aws:bedrock:{region}:{account-id}:project/default/anthropic-self-hosted
+```
+
+**형식상 AWS(Bedrock) 리소스 ARN**입니다. 다만 EC2·Lambda처럼 직접 만든 인프라가 아니라, **계정에 묶인 Bedrock project 경로**입니다.
+
+| 구분 | 설명 |
+|------|------|
+| AWS 리소스인가? | **예.** `arn:aws:bedrock:...` → Bedrock 네임스페이스의 계정 스코프 식별자 |
+| 내가 프로비저닝한 서버인가? | **아니요.** VPC ENI나 AgentCore Runtime을 띄운 것이 아님 |
+| 무엇을 가리키나? | CMA 세션이 “도구를 어디에 돌릴지” 고를 때 쓰는 **environment 참조** (이 프로젝트 기본값) |
+| AgentCore Runtime인가? | **아님.** Runtime을 쓰려면 Runtime ARN을 environment로 따로 넣음 |
+
+이름에 `self-hosted`가 있어 Anthropic 문서의 **Self-hosted sandbox**(고객이 worker를 돌림)와 헷갈리기 쉽습니다.  
+여기서의 `project/default/anthropic-self-hosted`는 Bedrock CMA preview에서 쓰는 **기본 project/environment ARN 패턴**에 가깝고, “내가 self-hosted worker를 운영 중”이라는 뜻은 아닙니다.
+
+정리:
+
+- **리소스 타입**: 계정 내 Bedrock **project** 식별자 (`claude_managed_environment_id`)
+- **루프/세션**: 여전히 Bedrock CMA가 운영
+- **도구 샌드박스 VPC 제한**: 이 ARN만으로는 불가 → AgentCore Runtime(VPC 모드) 등을 environment로 연결해야 함
 
 참고:
 
@@ -154,7 +213,7 @@ python uninstaller.py --yes --archive
 | `claude_managed_system` | agent 시스템 프롬프트 (installer 생성 시) |
 | `agentcore_websearch_gateway_arn` | Bedrock CMA에 붙일 websearch Gateway ARN |
 
-SDK로 agent 생성이 실패하면 콘솔에서 agent를 만든 뒤 `claude_managed_agent_id`만 수동으로 넣으면 됩니다. environment는 샘플과 동일한 형태로 fallback됩니다:
+SDK로 agent 생성이 실패하면 콘솔에서 agent를 만든 뒤 `claude_managed_agent_id`만 수동으로 넣으면 됩니다. environment는 아래 ARN으로 fallback됩니다 (의미는 [`anthropic-self-hosted` environment란?](#anthropic-self-hosted-environment란) 참고):
 
 `arn:aws:bedrock:{region}:{account}:project/default/anthropic-self-hosted`
 

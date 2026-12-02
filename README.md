@@ -145,6 +145,87 @@ arn:aws:bedrock:{region}:{account-id}:project/default/anthropic-self-hosted
 - [Claude Managed Agents overview](https://platform.claude.com/docs/en/managed-agents/overview)
 - [Claude in Amazon Bedrock](https://platform.claude.com/docs/en/build-with-claude/claude-in-amazon-bedrock)
 
+### AgentCore Runtime으로 바꾸기
+
+기본값은 Runtime 없이 `anthropic-self-hosted` environment입니다. **도구 샌드박스만** AgentCore Runtime으로 바꾸려면 `claude_managed_environment_id`를 Runtime ARN으로 교체하면 됩니다. agent loop·세션·모델 호출은 계속 Bedrock CMA가 담당합니다.
+
+| 항목 | 기본 (`anthropic-self-hosted`) | AgentCore Runtime |
+|------|-------------------------------|-------------------|
+| `claude_managed_environment_id` | `arn:aws:bedrock:{region}:{account}:project/default/anthropic-self-hosted` | `arn:aws:bedrock-agentcore:{region}:{account}:runtime/...` |
+| 도구 실행 위치 | Bedrock project 기본 environment | 세션마다 Runtime 컨테이너(microVM) |
+| 운영 대상 | IAM role 정도 | Runtime + ECR 이미지 + Runtime execution role (+ 선택 VPC) |
+| cold start | 없음(기본 이점) | 첫 메시지에서 컨테이너 기동 지연 가능 |
+| VPC 제한 | 불가 | Runtime `networkMode: VPC`로 가능 |
+
+#### 1. AgentCore Runtime 준비
+
+1. **tool-runner 이미지**가 들어 있는 AgentCore Runtime을 계정에 만듭니다.  
+   (CMA는 environments API가 없고, 세션이 Runtime ARN을 `environment_id`로 가리킵니다.)
+2. Runtime **execution role**(이미지·로그·스토리지용)과 **session role**(CMA가 assume)을 구분합니다. session role에만 `InvokeAgentRuntime` / `StopRuntimeSession`이 있으면 됩니다.
+3. Runtime ARN(또는 endpoint ARN)을 확인합니다.
+
+공식 예제·콘솔·CloudFormation으로 Runtime을 만들 수 있습니다.  
+문서: [Claude Managed Agents for Amazon Bedrock](https://docs.aws.amazon.com/bedrock/latest/userguide/claude-managed-agents-bedrock.html) · [Configure AgentCore for VPC](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/agentcore-vpc.html)
+
+#### 2. 이 프로젝트에서 전환
+
+`application/config.json`만 수정합니다. 세션 생성 코드는 이미 `environment_id`를 그대로 넘깁니다.
+
+```json
+{
+  "claude_managed_environment_id": "arn:aws:bedrock-agentcore:us-west-2:ACCOUNT:runtime/YOUR-RUNTIME-ID"
+}
+```
+
+선택적으로 Runtime ARN을 별도 키에 남겨 둘 수 있습니다 (앱이 필수로 읽지는 않음):
+
+```json
+{
+  "claude_managed_environment_id": "arn:aws:bedrock-agentcore:us-west-2:ACCOUNT:runtime/YOUR-RUNTIME-ID",
+  "agentcore_runtime_arn": "arn:aws:bedrock-agentcore:us-west-2:ACCOUNT:runtime/YOUR-RUNTIME-ID"
+}
+```
+
+#### 3. IAM 확인
+
+installer가 만든 session role(`AmazonBedrockClaudeManagedAgentsServiceRole-cmaui`)에는 이미 다음이 포함되어 있습니다.
+
+- `bedrock-agentcore:InvokeAgentRuntime`
+- `bedrock-agentcore:StopRuntimeSession`
+- `bedrock-agentcore:InvokeGateway` (MCP Gateway용)
+
+가능하면 `Resource`를 해당 Runtime ARN / endpoint ARN으로 좁히세요. Runtime execution role은 session role과 **별개**로 유지합니다.
+
+#### 4. 동작 확인
+
+```bash
+# UI 재시작 후 새 Task에서 메시지 전송
+./run_local.sh
+
+# 또는 CLI
+python claude_agent.py "uname -a && pwd"
+```
+
+첫 턴에서 Runtime 컨테이너 기동(cold start)이 있을 수 있습니다. 이후 idle timeout(예제 CFN 기본 약 15분) 지나면 다시 기동될 수 있습니다.
+
+#### 5. 되돌리기
+
+```json
+{
+  "claude_managed_environment_id": "arn:aws:bedrock:us-west-2:ACCOUNT:project/default/anthropic-self-hosted"
+}
+```
+
+기존 Task/세션은 이전 environment에 묶여 있을 수 있으므로, 전환 후에는 **새 Task**로 확인하는 것이 안전합니다.
+
+#### 언제 Runtime을 쓰나
+
+- 세션마다 **격리된 컨테이너**가 필요할 때
+- 사설 DB·내부 API만 닿게 **VPC 네트워크**를 걸 때
+- Skills/파일을 **이미지·S3/EFS 마운트**로 샌드박스에 넣고 싶을 때
+
+로컬 개발·빠른 응답·cold start 회피가 목표면 기본 `anthropic-self-hosted`를 유지하세요.
+
 ## 빠른 시작
 
 ### 1. 의존성
@@ -206,7 +287,7 @@ python uninstaller.py --yes --archive
 |----|------|
 | `region` | AWS 리전 |
 | `claude_managed_agent_id` | Managed Agents agent ID |
-| `claude_managed_environment_id` | environment ID 또는 Bedrock project ARN |
+| `claude_managed_environment_id` | 기본: `.../project/default/anthropic-self-hosted`. AgentCore Runtime 사용 시 Runtime ARN ([전환 방법](#agentcore-runtime으로-바꾸기)) |
 | `claude_managed_role_arn` | 세션에 전달하는 IAM role |
 | `claude_managed_api_role_arn` | API 서명용 AssumeRole (보통 role과 동일) |
 | `local_auth_bypass` | 로컬 User ID 로그인 허용 |

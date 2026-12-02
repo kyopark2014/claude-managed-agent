@@ -71,7 +71,7 @@ Anthropic이 Claude에 맞춰 튜닝한 **매니지드 에이전트 하네스**�
 | **Events** | 사용자 메시지·툴 결과·상태 (SSE) |
 
 내장 도구: Bash, 파일 읽기/쓰기/편집, MCP(AgentCore Gateway).  
-Bedrock CMA에서는 Anthropic 호스팅의 `web_search` / `web_fetch` 내장 도구가 **미지원**이라, 웹 검색은 AgentCore Gateway `websearch` MCP로 대체합니다. (상세: [Skills / MCP / 모델 사용법](#skills--mcp--모델-사용법))
+Bedrock CMA에서는 Anthropic 호스팅의 `web_search` / `web_fetch` 내장 도구가 **미지원**이라, 웹 검색은 AgentCore Gateway **`managed-agent`**(내부 `websearch` 타깃)로 대체합니다. (상세: [Skills / MCP / 모델 사용법](#skills--mcp--모델-사용법))
 
 ### AWS에서의 제공 형태
 
@@ -413,23 +413,24 @@ turn_prompt = managed_capabilities.compose_prompt_with_skills(prompt, skill_list
 
 1. ob-note `use-vault` AgentCore **Runtime**이 이미 있어야 합니다 (`ob-note/MCP/use-vault`).
 2. installer가 프로젝트 IAM Gateway **`managed-agent`**를 만들고(없으면 생성) 타깃을 붙입니다.  
-   - `use-vault` → Runtime MCP URL  
+   - `use-vault` → Runtime MCP URL (형제 `ob-note/MCP/use-vault`)  
+   - `search-note` → Runtime MCP URL (형제 `ob-note/MCP/search-note`)  
    - `websearch` → AgentCore managed web-search connector
-3. `config.json`에 `agentcore_managed_agent_gateway_arn` 등이 기록됩니다 (websearch/use-vault UI는 같은 Gateway ARN을 공유).
-4. `GATEWAY_MCP_MAP` + `mcp.list`의 `websearch` / `use-vault`로 UI에 노출됩니다.
-5. Task에서 **my-vaults** Skill을 고르면 세션에 **use-vault MCP가 자동 부착**됩니다 (`augment_mcp_for_skills`).
+3. `config.json`에 `agentcore_managed_agent_gateway_arn` 등이 기록됩니다.
+4. `GATEWAY_MCP_MAP` + `mcp.list`의 **`managed-agent`**로 UI에 노출됩니다. vault·그래프검색·웹검색은 Gateway 내부 타깃으로 포함됩니다.
+5. Task에서 **my-vaults** Skill을 고르면 세션에 **managed-agent Gateway가 자동 부착**됩니다 (`augment_mcp_for_skills`).
 6. 모델은 `vault_search` / `vault_read` 등을 쓰고, `actor_id=kyopark2014@gmail.com`을 넘깁니다. bash로 `read_vault.py`를 돌리지 않습니다.
 
 ```text
-UI: websearch / use-vault / my-vaults
+Settings «Gateway»: managed-agent
         │
         ▼
-CMA session  mcp_servers=[managed-agent]   (Gateway ARN, deduped)
+CMA session  mcp_servers=[managed-agent]
         │
         ▼
-managed-agent Gateway (IAM)
-   ├─ target use-vault  ──►  use_vault AgentCore Runtime  ──►  vault.my-agentic-ai.click
-   └─ target websearch  ──►  AgentCore web-search connector
+managed-agent Gateway targets
+   ├─ use-vault / search-note / websearch
+   └─ korea_weather / hr_advisor / last30days
 ```
 
 재설치·Gateway만 갱신:
@@ -465,15 +466,53 @@ python uninstaller.py --yes    # 확인 생략 (Gateway 포함 삭제)
 
 > vault만 필요하면 **옵션 A**로 충분합니다. 옵션 B는 스크립트 실행이 필수인 Skill용입니다.
 
+### Anthropic 공식 pptx / xlsx / docx / pdf Skill
+
+**Bedrock CMA에는 Anthropic Skills API로 pre-built Skill을 URL·`skill_id`로 등록하는 방법이 없습니다.**  
+[Preview limitations](https://docs.aws.amazon.com/bedrock/latest/userguide/claude-managed-agents-bedrock-limitations.html)에 *Skills API (pre-built and custom) — Not available* 로 명시되어 있습니다.  
+Claude API의 `container.skills` + `skill_id: pptx|xlsx|docx|pdf` 방식은 Bedrock CMA에서 쓸 수 없습니다.
+
+Anthropic이 공개한 문서 Skill은 오픈소스 폴더입니다: [anthropics/skills](https://github.com/anthropics/skills) (`skills/pptx`, `skills/xlsx`, `skills/docx`, `skills/pdf`).  
+이들은 **스크립트형**이라 `SKILL.md` 프롬프트 주입만으로는 동작하지 않고, 실행 환경에 패키지·의존성(`pptxgenjs`, LibreOffice 등)이 있어야 합니다.
+
+| 방법 | 내용 | 비고 |
+|------|------|------|
+| **폴더 마운트 (옵션 B)** | GitHub에서 `pptx`/`xlsx` 등을 받아 S3 또는 Runtime 이미지/`sandbox_path`에 올림 | CMA에서 공식 Skill을 쓰는 **실질적 방법** |
+| **이미지에 포함** | AgentCore Runtime 이미지에 skill + deps 포함 | cold start·이미지 관리 필요 |
+| **MCP 대체** | 문서 생성을 AgentCore Runtime MCP 등으로 제공 | Gateway에 별도 타깃 필요 |
+| Skills API / URL 등록 | Claude API·claude.ai 전용 | **Bedrock CMA 미지원** |
+
+예시 (옵션 B로 공식 문서 Skill 올리기):
+
+```bash
+git clone --depth 1 https://github.com/anthropics/skills /tmp/anthropic-skills
+# S3 prefix 예: s3://BUCKET/cma-skills/pptx/ , .../xlsx/
+aws s3 sync /tmp/anthropic-skills/skills/pptx s3://BUCKET/cma-skills/pptx/
+aws s3 sync /tmp/anthropic-skills/skills/xlsx s3://BUCKET/cma-skills/xlsx/
+```
+
+세션/에이전트에 `s3_mount`(또는 Runtime의 `sandbox_path`)를 붙인 뒤, UI `skills.list`에 `pptx` / `xlsx`를 추가하고 Task에서 선택합니다. Runtime에는 해당 Skill이 요구하는 Node/Python/LibreOffice 등이 설치돼 있어야 합니다.
+
+### 사용하지 못하는 script Skill 정리
+
+기본 `anthropic-self-hosted` + 프롬프트 주입만 쓰는 동안:
+
+| 유지 | 삭제 후보 |
+|------|-----------|
+| knowledge-only (`SKILL.md`만, 스크립트 불필요) | `scripts/`가 있고 **옵션 B 마운트 계획이 없는** Skill |
+| Gateway로 대체된 것 (`my-vaults` → **use-vault** MCP) | pptx/xlsx 등 — **마운트 없이** 로컬에만 두면 실행 불가 |
+
+pptx/xlsx를 쓰려면 삭제하지 말고 **위 옵션 B(또는 MCP 대체)** 를 먼저 준비하세요.  
+정리 시 `application/skills/<name>/` 삭제 후 `application/skills.list`에서도 해당 줄을 제거합니다.
+
 ### MCP 추가
 
 Bedrock CMA MCP는 **AgentCore Gateway ARN**만 받습니다. UI 이름 → config 키 매핑:
 
 ```python
-# application/managed_capabilities.py — websearch·use-vault 모두 managed-agent Gateway
+# application/managed_capabilities.py — UI는 managed-agent만 (use-vault/websearch는 내부 타깃·레거시 별칭)
 GATEWAY_MCP_MAP = {
-    "websearch": {..., "default_name": "managed-agent"},
-    "use-vault": {..., "default_name": "managed-agent"},
+    "managed-agent": {..., "default_name": "managed-agent"},
 }
 ```
 
@@ -505,12 +544,13 @@ tools=[
 
 - installer가 형제 프로젝트 `agent-skills`에서 **skills 패키지 + skills.list**를 동기화하고, websearch / use-vault Gateway ARN을 `config.json`에 가져오거나 생성합니다.
 - `use-aws`, `memory`, `tavily` 같은 **로컬 stdio MCP**는 Bedrock CMA에 직접 붙일 수 없습니다. Gateway로 올린 뒤 위 절차를 따르세요.
-- vault 노트 조회는 UI에서 **use-vault** MCP(또는 **my-vaults** Skill — 자동으로 use-vault 부착)를 쓰세요.
+- vault/웹검색은 UI에서 **managed-agent** MCP(또는 **my-vaults** Skill — Gateway 자동 부착)를 쓰세요.
 
 ### UI에서 쓰는 순서
 
 1. Task 사이드바에서 **Model** / **Skills** / **MCP** 선택  
-   - vault: **use-vault** 또는 **my-vaults**(→ use-vault 자동 부착)
+   - MCP: **managed-agent** (websearch + use-vault 타깃)  
+   - vault Skill: **my-vaults**(→ managed-agent Gateway 자동 부착)
 2. 메시지 전송
 3. 서버 로그에 `Skills attached: …`, `MCP selected: …` 가 보이면 반영된 것입니다
 

@@ -508,7 +508,7 @@ def create_agent_and_environment(
         name=name,
         model_id=model_id,
         system=system,
-        mcp_names=mcp_names if mcp_names is not None else ["websearch"],
+        mcp_names=mcp_names if mcp_names is not None else ["managed-agent"],
         force_create=force_create,
         preferred_id=preferred_id,
     )

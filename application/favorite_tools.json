@@ -1,7 +1,6 @@
 {
   "MCP": [
-    "websearch",
-    "use-vault"
+    "managed-agent"
   ],
   "SKILL": [
     "my-vaults"

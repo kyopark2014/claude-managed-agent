@@ -180,10 +180,52 @@ def _find_gateway_id(control, name: str) -> str | None:
             return None
 
 
+def _sibling_repos_referencing_gateway(gateway_id: str) -> list[str]:
+    """Return sibling project paths that still point at this managed-agent Gateway."""
+    if not gateway_id:
+        return []
+    siblings = [
+        os.path.join(
+            WORKING_DIR, "..", "managed-agents-for-openai", "application", "config.json"
+        ),
+        os.path.join(WORKING_DIR, "..", "agent-skills", "application", "config.json"),
+    ]
+    refs: list[str] = []
+    for path in siblings:
+        abs_path = os.path.abspath(path)
+        try:
+            with open(abs_path, encoding="utf-8") as f:
+                data = json.load(f)
+        except (OSError, json.JSONDecodeError):
+            continue
+        if not isinstance(data, dict):
+            continue
+        ids = {
+            str(data.get(k) or "").strip()
+            for k in (
+                "agentcore_managed_agent_gateway_id",
+                "agentcore_websearch_gateway_id",
+                "agentcore_use_vault_gateway_id",
+            )
+        }
+        names = {
+            str(data.get(k) or "").strip()
+            for k in (
+                "agentcore_managed_agent_gateway_name",
+                "agentcore_websearch_gateway_name",
+                "agentcore_use_vault_gateway_name",
+            )
+        }
+        if gateway_id in ids or MANAGED_AGENT_GATEWAY_NAME in names:
+            refs.append(abs_path)
+    return refs
+
+
 def delete_managed_agent_gateway(*, force: bool = False) -> None:
     """Delete project Gateway ``managed-agent`` (+ legacy gateway-use-vault).
 
-    Always prompts unless ``force`` (``--yes``). Default answer is No.
+    Checks sibling repos (managed-agents-for-openai, agent-skills) that import
+    this Gateway. Always prompts unless ``force`` (``--yes``). Default answer is No.
     """
     logger.info("[3/3] AgentCore Gateway (%s)", MANAGED_AGENT_GATEWAY_NAME)
     cfg = load_config()
@@ -200,14 +242,26 @@ def delete_managed_agent_gateway(*, force: bool = False) -> None:
         logger.info("  No managed-agent / legacy use-vault gateway found; skipping")
         return
 
+    refs = _sibling_repos_referencing_gateway(gateway_id)
+    if refs:
+        logger.warning(
+            "  Sibling repos still reference managed-agent Gateway %s:",
+            gateway_id or MANAGED_AGENT_GATEWAY_NAME,
+        )
+        for path in refs:
+            logger.warning("    - %s", path)
+
     label = MANAGED_AGENT_GATEWAY_NAME
     if gateway_id:
         label = f"{MANAGED_AGENT_GATEWAY_NAME} ({gateway_id})"
     if not force:
-        if not confirm(
-            f"Delete AgentCore Gateway {label} (use-vault + websearch targets)?",
-            default_no=True,
-        ):
+        prompt = f"Delete AgentCore Gateway {label} (use-vault + websearch targets)?"
+        if refs:
+            prompt = (
+                f"Sibling repos still use this Gateway. "
+                f"Delete AgentCore Gateway {label} anyway?"
+            )
+        if not confirm(prompt, default_no=True):
             logger.info("  Keeping AgentCore Gateway (default: No)")
             return
 
@@ -268,9 +322,92 @@ def delete_managed_agent_gateway(*, force: bool = False) -> None:
     for key in (
         "agentcore_managed_agent_use_vault_target_id",
         "agentcore_managed_agent_websearch_target_id",
+        "agentcore_managed_agent_search_note_target_id",
     ):
         cfg.pop(key, None)
     save_config(cfg)
+
+
+DEDICATED_MCP_GATEWAYS = (
+    # (ui_name, aws_gateway_name)
+    ("korea_weather", "korea-weather"),
+    ("hr_advisor", "hr-advisor"),
+    ("last30days", "last30days"),
+)
+
+
+def delete_dedicated_runtime_mcp_gateways(*, force: bool = False) -> None:
+    """Delete 1:1 Runtime MCP Gateways (korea_weather / hr_advisor / last30days)."""
+    logger.info("[3b/3] Dedicated Runtime MCP Gateways")
+    cfg = load_config()
+    control = boto3.client("bedrock-agentcore-control", region_name=region)
+    found: list[tuple[str, str, str]] = []
+    for ui_name, aws_name in DEDICATED_MCP_GATEWAYS:
+        slug = ui_name.replace("-", "_")
+        gid = (cfg.get(f"agentcore_{slug}_gateway_id") or "").strip()
+        if not gid:
+            gid = _find_gateway_id(control, aws_name) or ""
+        if gid:
+            found.append((ui_name, aws_name, gid))
+    if not found:
+        logger.info("  No dedicated Runtime MCP Gateways found; skipping")
+        return
+    labels = ", ".join(f"{ui} ({gid})" for ui, _aws, gid in found)
+    if not force:
+        if not confirm(
+            f"Delete dedicated MCP Gateways [{labels}]?",
+            default_no=True,
+        ):
+            logger.info("  Keeping dedicated MCP Gateways (default: No)")
+            return
+    for ui_name, aws_name, gid in found:
+        try:
+            for target in control.list_gateway_targets(gatewayIdentifier=gid).get(
+                "items"
+            ) or []:
+                tid = target.get("targetId")
+                if not tid:
+                    continue
+                try:
+                    control.delete_gateway_target(
+                        gatewayIdentifier=gid, targetId=tid
+                    )
+                    logger.info("  ✓ Deleted target %s on %s", tid, ui_name)
+                except ClientError as exc:
+                    logger.warning("  Could not delete target %s: %s", tid, exc)
+            for _ in range(30):
+                left = control.list_gateway_targets(gatewayIdentifier=gid).get(
+                    "items"
+                ) or []
+                if not left:
+                    break
+                time.sleep(3)
+            control.delete_gateway(gatewayIdentifier=gid)
+            logger.info("  ✓ Deleted gateway %s (%s)", ui_name, gid)
+        except ClientError as exc:
+            if exc.response["Error"]["Code"] == "ResourceNotFoundException":
+                logger.info("  Gateway already gone: %s", ui_name)
+            else:
+                logger.error("  Failed to delete gateway %s: %s", ui_name, exc)
+        role_name = f"role-agentcore-gateway-{aws_name}-for-{project_name}"
+        try:
+            delete_inline_policies(role_name)
+            detach_managed_policies(role_name)
+            iam_client.delete_role(RoleName=role_name)
+            logger.info("  ✓ Deleted gateway role: %s", role_name)
+        except ClientError as exc:
+            if exc.response["Error"]["Code"] != "NoSuchEntity":
+                logger.warning(
+                    "  Could not delete gateway role %s: %s", role_name, exc
+                )
+        slug = ui_name.replace("-", "_")
+        cfg = load_config()
+        for key in list(cfg):
+            if key.startswith(f"agentcore_{slug}_gateway_") or key.startswith(
+                f"{slug}_mcp_"
+            ):
+                cfg.pop(key, None)
+        save_config(cfg)
 
 
 def main() -> None:
@@ -312,6 +449,7 @@ def main() -> None:
     delete_service_role(role_arn)
     archive_managed_resources(cfg, archive=args.archive)
     delete_managed_agent_gateway(force=args.yes)
+    delete_dedicated_runtime_mcp_gateways(force=args.yes)
     clear_config_ids()
     logger.info("Uninstall complete.")
 

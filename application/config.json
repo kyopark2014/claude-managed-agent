@@ -36,5 +36,21 @@
   "agentcore_managed_agent_gateway_region": "us-west-2",
   "agentcore_managed_agent_gateway_role": "arn:aws:iam::262976740991:role/role-agentcore-gateway-managed-agent-for-claude-managed-agent",
   "agentcore_managed_agent_use_vault_target_id": "QQAIBFBPAR",
-  "agentcore_managed_agent_websearch_target_id": "8301AHPLW3"
+  "agentcore_managed_agent_websearch_target_id": "8301AHPLW3",
+  "agentcore_managed_agent_search_note_target_id": "JGUFN0BX6Y",
+  "search_note_mcp_runtime_arn": "arn:aws:bedrock-agentcore:us-west-2:262976740991:runtime/search_note-6YsLVgD5or",
+  "search_note_mcp_url": "https://bedrock-agentcore.us-west-2.amazonaws.com/runtimes/arn%3Aaws%3Abedrock-agentcore%3Aus-west-2%3A262976740991%3Aruntime%2Fsearch_note-6YsLVgD5or/invocations?qualifier=DEFAULT",
+  "search_note_mcp_region": "us-west-2",
+  "korea_weather_mcp_runtime_arn": "arn:aws:bedrock-agentcore:us-west-2:262976740991:runtime/korea_weather-VtyvFj9CQa",
+  "korea_weather_mcp_url": "https://bedrock-agentcore.us-west-2.amazonaws.com/runtimes/arn%3Aaws%3Abedrock-agentcore%3Aus-west-2%3A262976740991%3Aruntime%2Fkorea_weather-VtyvFj9CQa/invocations?qualifier=DEFAULT",
+  "korea_weather_mcp_region": "us-west-2",
+  "hr_advisor_mcp_runtime_arn": "arn:aws:bedrock-agentcore:us-west-2:262976740991:runtime/hr_advisor-Wh0X0EHdXO",
+  "hr_advisor_mcp_url": "https://bedrock-agentcore.us-west-2.amazonaws.com/runtimes/arn%3Aaws%3Abedrock-agentcore%3Aus-west-2%3A262976740991%3Aruntime%2Fhr_advisor-Wh0X0EHdXO/invocations?qualifier=DEFAULT",
+  "hr_advisor_mcp_region": "us-west-2",
+  "last30days_mcp_runtime_arn": "arn:aws:bedrock-agentcore:us-west-2:262976740991:runtime/last30days-Y7ZZmOBg2F",
+  "last30days_mcp_url": "https://bedrock-agentcore.us-west-2.amazonaws.com/runtimes/arn%3Aaws%3Abedrock-agentcore%3Aus-west-2%3A262976740991%3Aruntime%2Flast30days-Y7ZZmOBg2F/invocations?qualifier=DEFAULT",
+  "last30days_mcp_region": "us-west-2",
+  "agentcore_managed_agent_korea_weather_target_id": "DB0KAE9EOT",
+  "agentcore_managed_agent_hr_advisor_target_id": "D0AMMPAQFI",
+  "agentcore_managed_agent_last30days_target_id": "05GRO6Z42B"
 }

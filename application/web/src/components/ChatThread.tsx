@@ -86,7 +86,7 @@ export function ChatThread({
           {messages.length === 0 && !streaming && (
             <div className="empty-state">
               <p>Amazon Bedrock AgentCore 기반 에이전트입니다.</p>
-              <p>메뉴에서 Skill, MCP, Model을 설정하고 대화를 시작하세요.</p>
+              <p>메뉴에서 Skill, Gateway, Model을 설정하고 대화를 시작하세요.</p>
             </div>
           )}
           {messages.map((m) => (

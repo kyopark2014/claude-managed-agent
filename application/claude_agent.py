@@ -366,21 +366,26 @@ def run_managed_session(
 
     client = get_client(cfg["region"], role_arn=cfg["api_role_arn"] or None)
     agent_ref = cfg["agent_id"]
-    turn_prompt = managed_capabilities.compose_prompt_with_skills(prompt, skill_list)
+    effective_mcp = managed_capabilities.augment_mcp_for_skills(mcp_servers, skill_list)
+    turn_prompt = managed_capabilities.compose_turn_prompt(
+        prompt,
+        skill_names=skill_list,
+        mcp_servers=effective_mcp,
+    )
 
     logger.info(
         "Starting Claude Managed Agents session agent=%s env=%s skills=%s mcp=%s",
         cfg["agent_id"],
         cfg["environment_id"],
         skill_list or [],
-        mcp_servers or [],
+        effective_mcp,
     )
 
     session = client.beta.sessions.create(
         **_session_create_kwargs(
             cfg,
             agent_ref,
-            mcp_names=mcp_servers,
+            mcp_names=effective_mcp,
             model_name=model_name,
         )
     )
@@ -391,8 +396,8 @@ def run_managed_session(
         notification_queue.notify(f"Agent session: {session_id}")
         if skill_list:
             notification_queue.notify(f"Skills attached: {', '.join(skill_list)}")
-        if mcp_servers:
-            notification_queue.notify(f"MCP selected: {', '.join(mcp_servers)}")
+        if effective_mcp:
+            notification_queue.notify(f"MCP selected: {', '.join(effective_mcp)}")
 
     accumulated = ""
     tool_counter = 0

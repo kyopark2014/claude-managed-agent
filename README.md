@@ -292,7 +292,7 @@ python uninstaller.py --yes --archive
 | `claude_managed_api_role_arn` | API 서명용 AssumeRole (보통 role과 동일) |
 | `local_auth_bypass` | 로컬 User ID 로그인 허용 |
 | `claude_managed_system` | agent 시스템 프롬프트 (installer 생성 시) |
-| `agentcore_websearch_gateway_arn` | Bedrock CMA에 붙일 websearch Gateway ARN |
+| `agentcore_managed_agent_gateway_arn` | 프로젝트 Gateway (`managed-agent`: use-vault + websearch) ARN |
 
 SDK로 agent 생성이 실패하면 콘솔에서 agent를 만든 뒤 `claude_managed_agent_id`만 수동으로 넣으면 됩니다. environment는 아래 ARN으로 fallback됩니다 (의미는 [`anthropic-self-hosted` environment란?](#anthropic-self-hosted-environment란) 참고):
 
@@ -399,40 +399,96 @@ turn_prompt = managed_capabilities.compose_prompt_with_skills(prompt, skill_list
 2. `application/skills.list`에 `<이름>` 한 줄 추가 → UI Skill 체크박스에 노출
 3. Task에서 체크 → `skill_list=["korea-weather"]`처럼 `run_managed_session`에 전달
 
-선택: 샌드박스에 파일을 마운트하려면 S3 mount / AgentCore Runtime V2가 필요합니다.
+### 스크립트형 Skill이 실패할 때 (옵션 A · B)
 
-- Agent `skills`: `{type: s3_mount, s3_uri, region, mount_path}`
-- 또는 `{type: sandbox_path, path: "/mnt/skills"}`
+기본 environment(`anthropic-self-hosted`)에서는 Skill을 **`SKILL.md` 프롬프트 주입만** 합니다.  
+`my-vaults`처럼 `$WORKING_DIR/skills/.../scripts/*.py` 실행이 전제인 Skill은 샌드박스에 파일이 없어 **검색 시도 후 세션이 멈추거나** 도구 결과가 비게 됩니다.
+
+| 옵션 | 요약 | 언제 |
+|------|------|------|
+| **A. use-vault MCP (Gateway)** | vault를 AgentCore Gateway MCP로 붙임. 스크립트 불필요 | **권장 · 현재 적용** |
+| **B. Skill 스크립트 마운트** | S3/`sandbox_path`로 `skills/`를 샌드박스에 올림 | 스크립트형 Skill 전반이 필요할 때 |
+
+#### 옵션 A — `managed-agent` Gateway MCP (권장)
+
+1. ob-note `use-vault` AgentCore **Runtime**이 이미 있어야 합니다 (`ob-note/MCP/use-vault`).
+2. installer가 프로젝트 IAM Gateway **`managed-agent`**를 만들고(없으면 생성) 타깃을 붙입니다.  
+   - `use-vault` → Runtime MCP URL  
+   - `websearch` → AgentCore managed web-search connector
+3. `config.json`에 `agentcore_managed_agent_gateway_arn` 등이 기록됩니다 (websearch/use-vault UI는 같은 Gateway ARN을 공유).
+4. `GATEWAY_MCP_MAP` + `mcp.list`의 `websearch` / `use-vault`로 UI에 노출됩니다.
+5. Task에서 **my-vaults** Skill을 고르면 세션에 **use-vault MCP가 자동 부착**됩니다 (`augment_mcp_for_skills`).
+6. 모델은 `vault_search` / `vault_read` 등을 쓰고, `actor_id=kyopark2014@gmail.com`을 넘깁니다. bash로 `read_vault.py`를 돌리지 않습니다.
+
+```text
+UI: websearch / use-vault / my-vaults
+        │
+        ▼
+CMA session  mcp_servers=[managed-agent]   (Gateway ARN, deduped)
+        │
+        ▼
+managed-agent Gateway (IAM)
+   ├─ target use-vault  ──►  use_vault AgentCore Runtime  ──►  vault.my-agentic-ai.click
+   └─ target websearch  ──►  AgentCore web-search connector
+```
+
+재설치·Gateway만 갱신:
+
+```bash
+python installer.py   # ensure_managed_agent_gateway 포함
+```
+
+삭제 시 Gateway는 **별도 확인**이며 기본값은 **No**입니다.
+
+```bash
+python uninstaller.py          # IAM role [y/N], Gateway managed-agent [y/N] (default No)
+python uninstaller.py --yes    # 확인 생략 (Gateway 포함 삭제)
+```
+
+#### 옵션 B — Skill 패키지를 샌드박스에 마운트
+
+스크립트(`last30days`, `my-vaults` 등)를 bash로 직접 실행하려면 파일이 샌드박스에 있어야 합니다.
+
+1. `application/skills/`를 S3 prefix에 동기화합니다.
+2. 에이전트/세션에 skill mount를 넣습니다 (`managed_capabilities.build_agent_skills_from_s3`):
+
+```python
+{"type": "s3_mount", "s3_uri": "s3://BUCKET/skills/", "region": "us-west-2", "mount_path": "/mnt/skills"}
+# 또는 Runtime 이미지에 심은 경로:
+{"type": "sandbox_path", "path": "/mnt/skills"}
+```
+
+3. 보통 **AgentCore Runtime V2**를 `claude_managed_environment_id`로 씁니다 ([AgentCore Runtime으로 바꾸기](#agentcore-runtime으로-바꾸기)).
+4. Runtime에 `USER_ID`/`VAULT_AGENT_TOKEN`(또는 Secrets Manager 권한)·`WORKING_DIR`를 맞춥니다.
+
+장점: Skill 스크립트 일반 실행. 단점: Runtime cold start·IAM·시크릿 운영 비용.
+
+> vault만 필요하면 **옵션 A**로 충분합니다. 옵션 B는 스크립트 실행이 필수인 Skill용입니다.
 
 ### MCP 추가
 
 Bedrock CMA MCP는 **AgentCore Gateway ARN**만 받습니다. UI 이름 → config 키 매핑:
 
 ```python
-# application/managed_capabilities.py
-GATEWAY_MCP_MAP: dict[str, dict[str, str]] = {
-    "websearch": {
-        "arn_key": "agentcore_websearch_gateway_arn",
-        "id_key": "agentcore_websearch_gateway_id",
-        "url_key": "agentcore_websearch_gateway_url",
-        "name_key": "agentcore_websearch_gateway_name",
-        "default_name": "websearch",
-    },
+# application/managed_capabilities.py — websearch·use-vault 모두 managed-agent Gateway
+GATEWAY_MCP_MAP = {
+    "websearch": {..., "default_name": "managed-agent"},
+    "use-vault": {..., "default_name": "managed-agent"},
 }
 ```
 
-선택 시 Gateway MCP 객체 + `mcp_toolset` 생성:
+선택 시 Gateway MCP 객체 + `mcp_toolset` 생성 (동일 ARN은 1개로 dedupe):
 
 ```python
 # resolve_gateway_mcp_servers → 세션 overrides
 mcp_servers=[{
   "type": "aws_agentcore_gateway",
-  "name": "websearch",
-  "gateway_arn": "arn:aws:bedrock-agentcore:us-west-2:ACCOUNT:gateway/gateway-websearch-...",
+  "name": "managed-agent",
+  "gateway_arn": "arn:aws:bedrock-agentcore:us-west-2:ACCOUNT:gateway/managed-agent-...",
 }]
 tools=[
   {"type": "agent_toolset_20260401", ...},  # bash/read/write/edit/glob/grep
-  {"type": "mcp_toolset", "mcp_server_name": "websearch"},
+  {"type": "mcp_toolset", "mcp_server_name": "managed-agent"},
 ]
 ```
 
@@ -447,12 +503,14 @@ tools=[
 
 참고:
 
-- installer가 형제 프로젝트 `agent-skills`에서 **skills 패키지 + skills.list**를 동기화하고, websearch Gateway ARN을 `config.json`에 가져옵니다.
+- installer가 형제 프로젝트 `agent-skills`에서 **skills 패키지 + skills.list**를 동기화하고, websearch / use-vault Gateway ARN을 `config.json`에 가져오거나 생성합니다.
 - `use-aws`, `memory`, `tavily` 같은 **로컬 stdio MCP**는 Bedrock CMA에 직접 붙일 수 없습니다. Gateway로 올린 뒤 위 절차를 따르세요.
+- vault 노트 조회는 UI에서 **use-vault** MCP(또는 **my-vaults** Skill — 자동으로 use-vault 부착)를 쓰세요.
 
 ### UI에서 쓰는 순서
 
-1. Task 사이드바에서 **Model** / **Skills** / **MCP** 선택
+1. Task 사이드바에서 **Model** / **Skills** / **MCP** 선택  
+   - vault: **use-vault** 또는 **my-vaults**(→ use-vault 자동 부착)
 2. 메시지 전송
 3. 서버 로그에 `Skills attached: …`, `MCP selected: …` 가 보이면 반영된 것입니다
 
@@ -485,7 +543,7 @@ claude-managed-agent/
 - Preview/Beta API는 변경될 수 있습니다.
 - Managed Agents는 상태형 세션이라 Anthropic 호스팅 경로의 ZDR/HIPAA BAA와는 별도 정책이 적용될 수 있습니다. Bedrock 데이터 처리는 AWS 문서를 따릅니다.
 - UI의 RAG/도면/그래프 등은 stub입니다. 채팅 + Managed Agents + Skill 주입 + Gateway MCP가 핵심입니다.
-- Skill 스크립트(`skills/*/scripts`)가 샌드박스에 없으면 모델이 로컬 경로를 실행하지 못할 수 있습니다. S3/Runtime 마운트를 추가하면 스크립트까지 실행 가능합니다.
+- Skill 스크립트(`skills/*/scripts`)가 샌드박스에 없으면 모델이 로컬 경로를 실행하지 못합니다. vault는 [옵션 A](#스크립트형-skill이-실패할-때-옵션-a--b)(`use-vault`), 일반 스크립트는 [옵션 B](#옵션-b--skill-패키지를-샌드박스에-마운트)를 보세요.
 
 ## 실행 결과
 

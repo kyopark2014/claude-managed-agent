@@ -249,6 +249,11 @@ def create_or_update_service_role() -> str:
     return role_arn
 
 
+# Maintained in this repo for CMA (use-vault MCP guidance + default actor).
+# Do not overwrite from agent-skills on installer sync.
+SKILL_SYNC_SKIP = frozenset({"my-vaults"})
+
+
 def sync_skills_from_agent_skills() -> None:
     """Copy skills packages + skills.list from sibling agent-skills project."""
     src_root = os.path.abspath(
@@ -263,6 +268,9 @@ def sync_skills_from_agent_skills() -> None:
     os.makedirs(dst_skills, exist_ok=True)
     copied = 0
     for name in sorted(os.listdir(src_skills)):
+        if name in SKILL_SYNC_SKIP:
+            logger.info("Skip skill sync (CMA-maintained): %s", name)
+            continue
         src = os.path.join(src_skills, name)
         dst = os.path.join(dst_skills, name)
         if not os.path.isdir(src):
@@ -285,24 +293,493 @@ def sync_skills_from_agent_skills() -> None:
     logger.info("✓ Synced %s skill package(s) from agent-skills", copied)
 
 
+MANAGED_AGENT_GATEWAY_NAME = "managed-agent"
+LEGACY_USE_VAULT_GATEWAY_NAME = "gateway-use-vault"
+USE_VAULT_TARGET_NAME = "use-vault"
+WEBSEARCH_TARGET_NAME = "websearch"
+USE_VAULT_DEFAULT_ACTOR = "kyopark2014@gmail.com"
+MANAGED_AGENT_GATEWAY_ROLE = f"role-agentcore-gateway-managed-agent-for-{project_name}"
+
+
+def _load_use_vault_runtime() -> tuple[str, str]:
+    """Return (runtime_arn, mcp_url) from config / sibling ob-note packages."""
+    cfg = load_config()
+    arn = (cfg.get("use_vault_mcp_runtime_arn") or "").strip()
+    url = (cfg.get("use_vault_mcp_url") or "").strip()
+    if arn and url:
+        return arn, url
+
+    candidates = [
+        os.path.join(WORKING_DIR, "..", "ob-note", "MCP", "use-vault", "config.json"),
+        os.path.join(WORKING_DIR, "..", "ob-note", "config.json"),
+        os.path.join(WORKING_DIR, "..", "agent-skills", "application", "config.json"),
+    ]
+    for path in candidates:
+        path = os.path.abspath(path)
+        if not os.path.isfile(path):
+            continue
+        try:
+            with open(path, encoding="utf-8") as f:
+                src = json.load(f)
+        except (OSError, json.JSONDecodeError):
+            continue
+        if not isinstance(src, dict):
+            continue
+        arn = arn or (src.get("use_vault_mcp_runtime_arn") or src.get("agent_runtime_arn") or "")
+        url = url or (src.get("use_vault_mcp_url") or src.get("mcp_url") or "")
+        arn, url = str(arn).strip(), str(url).strip()
+        if arn and url:
+            return arn, url
+    return arn, url
+
+
+def _wait_status(get_fn, *, label: str, timeout: int = 600) -> dict[str, Any]:
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        cur = get_fn()
+        status = cur.get("status") or ""
+        if status == "READY":
+            return cur
+        if status.endswith("FAILED") or status.endswith("UNSUCCESSFUL"):
+            raise RuntimeError(f"{label} terminal status={status}: {cur}")
+        logger.info("  Waiting for %s: %s", label, status)
+        time.sleep(8)
+    raise TimeoutError(f"Timed out waiting for {label}")
+
+
+def _find_gateway_by_name(control, name: str) -> str | None:
+    next_token = None
+    while True:
+        kwargs: dict[str, Any] = {}
+        if next_token:
+            kwargs["nextToken"] = next_token
+        resp = control.list_gateways(**kwargs)
+        for item in resp.get("items") or []:
+            if item.get("name") == name:
+                return item["gatewayId"]
+        next_token = resp.get("nextToken")
+        if not next_token:
+            return None
+
+
+def _list_gateway_targets(control, gateway_id: str) -> list[dict[str, Any]]:
+    return list(
+        control.list_gateway_targets(gatewayIdentifier=gateway_id).get("items") or []
+    )
+
+
+def _delete_gateway_target_wait(control, gateway_id: str, target_id: str) -> None:
+    try:
+        control.delete_gateway_target(gatewayIdentifier=gateway_id, targetId=target_id)
+    except ClientError as exc:
+        if exc.response["Error"]["Code"] == "ResourceNotFoundException":
+            return
+        raise
+    for _ in range(40):
+        try:
+            control.get_gateway_target(gatewayIdentifier=gateway_id, targetId=target_id)
+            time.sleep(5)
+        except ClientError as exc:
+            if exc.response["Error"]["Code"] == "ResourceNotFoundException":
+                return
+            raise
+
+
+def _ensure_mcp_runtime_target(
+    control,
+    *,
+    gateway_id: str,
+    target_name: str,
+    description: str,
+    mcp_url: str,
+) -> str:
+    target = next(
+        (t for t in _list_gateway_targets(control, gateway_id) if t.get("name") == target_name),
+        None,
+    )
+    target_configuration = {"mcp": {"mcpServer": {"endpoint": mcp_url}}}
+    credential_provider_configurations = [
+        {
+            "credentialProviderType": "GATEWAY_IAM_ROLE",
+            "credentialProvider": {
+                "iamCredentialProvider": {
+                    "service": "bedrock-agentcore",
+                    "region": region,
+                }
+            },
+        }
+    ]
+    if target and target.get("status") == "FAILED":
+        _delete_gateway_target_wait(control, gateway_id, target["targetId"])
+        target = None
+
+    if not target:
+        created = control.create_gateway_target(
+            gatewayIdentifier=gateway_id,
+            name=target_name,
+            description=description,
+            targetConfiguration=target_configuration,
+            credentialProviderConfigurations=credential_provider_configurations,
+        )
+        target_id = created["targetId"]
+        logger.info("✓ Created gateway target %s: %s → %s", target_name, target_id, mcp_url)
+    else:
+        target_id = target["targetId"]
+        control.update_gateway_target(
+            gatewayIdentifier=gateway_id,
+            targetId=target_id,
+            name=target_name,
+            description=description,
+            targetConfiguration=target_configuration,
+            credentialProviderConfigurations=credential_provider_configurations,
+        )
+        logger.info("✓ Updated gateway target %s: %s", target_name, target_id)
+
+    _wait_status(
+        lambda: control.get_gateway_target(
+            gatewayIdentifier=gateway_id, targetId=target_id
+        ),
+        label=f"gateway target {target_name}",
+    )
+    try:
+        control.synchronize_gateway_targets(
+            gatewayIdentifier=gateway_id, targetIdList=[target_id]
+        )
+        _wait_status(
+            lambda: control.get_gateway_target(
+                gatewayIdentifier=gateway_id, targetId=target_id
+            ),
+            label=f"gateway target sync {target_name}",
+        )
+    except ClientError as exc:
+        logger.warning("synchronize_gateway_targets(%s): %s", target_name, exc)
+    return target_id
+
+
+def _ensure_websearch_target(control, gateway_id: str) -> str:
+    target = next(
+        (
+            t
+            for t in _list_gateway_targets(control, gateway_id)
+            if t.get("name") == WEBSEARCH_TARGET_NAME
+        ),
+        None,
+    )
+    if target and target.get("status") != "FAILED":
+        logger.info("✓ Reusing websearch target: %s", target["targetId"])
+        return target["targetId"]
+    if target and target.get("status") == "FAILED":
+        _delete_gateway_target_wait(control, gateway_id, target["targetId"])
+
+    created = control.create_gateway_target(
+        gatewayIdentifier=gateway_id,
+        name=WEBSEARCH_TARGET_NAME,
+        description=f"Managed Web Search connector for {project_name}",
+        targetConfiguration={
+            "mcp": {
+                "connector": {
+                    "source": {"connectorId": "web-search"},
+                    "configurations": [
+                        {"name": "WebSearch", "parameterValues": {}}
+                    ],
+                }
+            }
+        },
+        credentialProviderConfigurations=[
+            {"credentialProviderType": "GATEWAY_IAM_ROLE"}
+        ],
+    )
+    target_id = created["targetId"]
+    logger.info("✓ Created websearch target: %s", target_id)
+    # CONNECTOR targets are not supported by synchronize_gateway_targets.
+    _wait_status(
+        lambda: control.get_gateway_target(
+            gatewayIdentifier=gateway_id, targetId=target_id
+        ),
+        label=f"gateway target {WEBSEARCH_TARGET_NAME}",
+    )
+    return target_id
+
+
+def _delete_legacy_use_vault_gateway(control) -> None:
+    """Remove renamed gateway-use-vault after managed-agent is ready."""
+    legacy_id = _find_gateway_by_name(control, LEGACY_USE_VAULT_GATEWAY_NAME)
+    if not legacy_id:
+        return
+    logger.info(
+        "Removing legacy gateway %s (%s)…", LEGACY_USE_VAULT_GATEWAY_NAME, legacy_id
+    )
+    for target in _list_gateway_targets(control, legacy_id):
+        tid = target.get("targetId")
+        if tid:
+            _delete_gateway_target_wait(control, legacy_id, tid)
+    try:
+        control.delete_gateway(gatewayIdentifier=legacy_id)
+        logger.info("✓ Deleted legacy gateway %s", LEGACY_USE_VAULT_GATEWAY_NAME)
+    except ClientError as exc:
+        logger.warning("Could not delete legacy gateway: %s", exc)
+
+
+def ensure_managed_agent_gateway() -> dict[str, str]:
+    """Create/reuse IAM Gateway ``managed-agent`` with use-vault + websearch targets.
+
+    Bedrock CMA only attaches ``aws_agentcore_gateway`` MCP servers. This project
+    Gateway fronts the use-vault Runtime and the managed web-search connector.
+    """
+    runtime_arn, mcp_url = _load_use_vault_runtime()
+    if not runtime_arn or not mcp_url:
+        logger.warning(
+            "use-vault runtime ARN/URL missing — skip managed-agent gateway "
+            "(deploy ob-note/MCP/use-vault first)"
+        )
+        return {}
+
+    control = boto3.client("bedrock-agentcore-control", region_name=region)
+    role_name = MANAGED_AGENT_GATEWAY_ROLE
+    assume_role_policy = {
+        "Version": "2012-10-17",
+        "Statement": [
+            {
+                "Sid": "GatewayAssumeRolePolicy",
+                "Effect": "Allow",
+                "Principal": {"Service": "bedrock-agentcore.amazonaws.com"},
+                "Action": "sts:AssumeRole",
+                "Condition": {
+                    "StringEquals": {"aws:SourceAccount": account_id},
+                    "ArnLike": {
+                        "aws:SourceArn": (
+                            f"arn:aws:bedrock-agentcore:{region}:{account_id}:"
+                            f"gateway/{MANAGED_AGENT_GATEWAY_NAME}-*"
+                        )
+                    },
+                },
+            }
+        ],
+    }
+    try:
+        role_arn = iam_client.create_role(
+            RoleName=role_name,
+            AssumeRolePolicyDocument=json.dumps(assume_role_policy),
+            Description=f"AgentCore Gateway role for {MANAGED_AGENT_GATEWAY_NAME} ({project_name})",
+        )["Role"]["Arn"]
+        logger.info("✓ Created gateway role: %s", role_arn)
+    except ClientError as exc:
+        if exc.response["Error"]["Code"] != "EntityAlreadyExists":
+            raise
+        role_arn = iam_client.get_role(RoleName=role_name)["Role"]["Arn"]
+        iam_client.update_assume_role_policy(
+            RoleName=role_name,
+            PolicyDocument=json.dumps(assume_role_policy),
+        )
+        logger.info("✓ Reused gateway role: %s", role_arn)
+
+    iam_client.put_role_policy(
+        RoleName=role_name,
+        PolicyName=f"gateway-managed-agent-policy-for-{project_name}",
+        PolicyDocument=json.dumps(
+            {
+                "Version": "2012-10-17",
+                "Statement": [
+                    {
+                        "Sid": "InvokeGateway",
+                        "Effect": "Allow",
+                        "Action": ["bedrock-agentcore:InvokeGateway"],
+                        "Resource": [
+                            f"arn:aws:bedrock-agentcore:{region}:{account_id}:gateway/*"
+                        ],
+                    },
+                    {
+                        "Sid": "InvokeUseVaultRuntime",
+                        "Effect": "Allow",
+                        "Action": [
+                            "bedrock-agentcore:InvokeAgentRuntime",
+                            "bedrock-agentcore:InvokeAgentRuntimeForUser",
+                        ],
+                        "Resource": [runtime_arn, f"{runtime_arn}/*"],
+                    },
+                    {
+                        "Sid": "InvokeWebSearchTool",
+                        "Effect": "Allow",
+                        "Action": ["bedrock-agentcore:InvokeWebSearch"],
+                        "Resource": [
+                            f"arn:aws:bedrock-agentcore:{region}:aws:tool/web-search.v1"
+                        ],
+                    },
+                ],
+            }
+        ),
+    )
+
+    try:
+        control.put_resource_policy(
+            resourceArn=runtime_arn,
+            policy=json.dumps(
+                {
+                    "Version": "2012-10-17",
+                    "Statement": [
+                        {
+                            "Sid": "AllowInvokeFromManagedAgentGateway",
+                            "Effect": "Allow",
+                            "Principal": {"AWS": role_arn},
+                            "Action": [
+                                "bedrock-agentcore:InvokeAgentRuntime",
+                                "bedrock-agentcore:InvokeAgentRuntimeForUser",
+                            ],
+                            "Resource": runtime_arn,
+                        }
+                    ],
+                }
+            ),
+        )
+        logger.info("✓ Resource policy on use-vault runtime allows gateway role")
+    except ClientError as exc:
+        logger.warning("Could not put use-vault runtime resource policy: %s", exc)
+        time.sleep(8)
+        try:
+            control.put_resource_policy(
+                resourceArn=runtime_arn,
+                policy=json.dumps(
+                    {
+                        "Version": "2012-10-17",
+                        "Statement": [
+                            {
+                                "Sid": "AllowInvokeFromManagedAgentGateway",
+                                "Effect": "Allow",
+                                "Principal": {"AWS": role_arn},
+                                "Action": [
+                                    "bedrock-agentcore:InvokeAgentRuntime",
+                                    "bedrock-agentcore:InvokeAgentRuntimeForUser",
+                                ],
+                                "Resource": runtime_arn,
+                            }
+                        ],
+                    }
+                ),
+            )
+            logger.info("✓ Resource policy retry succeeded")
+        except ClientError as exc2:
+            logger.warning("Resource policy retry failed: %s", exc2)
+
+    gateway_id = _find_gateway_by_name(control, MANAGED_AGENT_GATEWAY_NAME)
+    if gateway_id:
+        logger.info(
+            "✓ Reusing gateway %s (%s)", MANAGED_AGENT_GATEWAY_NAME, gateway_id
+        )
+    else:
+        created = control.create_gateway(
+            name=MANAGED_AGENT_GATEWAY_NAME,
+            description=(
+                f"CMA MCP gateway for {project_name} (use-vault + websearch)"
+            ),
+            roleArn=role_arn,
+            protocolType="MCP",
+            authorizerType="AWS_IAM",
+            tags={"project": project_name},
+        )
+        gateway_id = created["gatewayId"]
+        logger.info("✓ Created gateway: %s", gateway_id)
+
+    gateway = _wait_status(
+        lambda: control.get_gateway(gatewayIdentifier=gateway_id),
+        label=f"gateway {gateway_id}",
+    )
+
+    vault_target_id = _ensure_mcp_runtime_target(
+        control,
+        gateway_id=gateway_id,
+        target_name=USE_VAULT_TARGET_NAME,
+        description="ob-note use-vault AgentCore Runtime MCP",
+        mcp_url=mcp_url,
+    )
+    websearch_target_id = _ensure_websearch_target(control, gateway_id)
+
+    gateway_arn = gateway.get("gatewayArn") or (
+        f"arn:aws:bedrock-agentcore:{region}:{account_id}:gateway/{gateway_id}"
+    )
+    gateway_url = (gateway.get("gatewayUrl") or "").rstrip("/")
+    shared = {
+        "agentcore_managed_agent_gateway_name": MANAGED_AGENT_GATEWAY_NAME,
+        "agentcore_managed_agent_gateway_id": gateway_id,
+        "agentcore_managed_agent_gateway_arn": gateway_arn,
+        "agentcore_managed_agent_gateway_url": gateway_url,
+        "agentcore_managed_agent_gateway_region": region,
+        "agentcore_managed_agent_gateway_role": role_arn,
+        "agentcore_managed_agent_use_vault_target_id": vault_target_id,
+        "agentcore_managed_agent_websearch_target_id": websearch_target_id,
+        # Legacy aliases so older docs/code keep working.
+        "agentcore_use_vault_gateway_name": MANAGED_AGENT_GATEWAY_NAME,
+        "agentcore_use_vault_gateway_id": gateway_id,
+        "agentcore_use_vault_gateway_arn": gateway_arn,
+        "agentcore_use_vault_gateway_url": gateway_url,
+        "agentcore_use_vault_gateway_region": region,
+        "agentcore_use_vault_gateway_role": role_arn,
+        "agentcore_use_vault_gateway_target_id": vault_target_id,
+        "agentcore_websearch_gateway_name": MANAGED_AGENT_GATEWAY_NAME,
+        "agentcore_websearch_gateway_id": gateway_id,
+        "agentcore_websearch_gateway_arn": gateway_arn,
+        "agentcore_websearch_gateway_url": gateway_url,
+        "agentcore_websearch_gateway_region": region,
+        "agentcore_websearch_gateway_role": role_arn,
+        "use_vault_mcp_runtime_arn": runtime_arn,
+        "use_vault_mcp_url": mcp_url,
+        "use_vault_mcp_region": region,
+        "use_vault_actor_id": USE_VAULT_DEFAULT_ACTOR,
+    }
+    cfg = load_config()
+    cfg.update(shared)
+    save_config(cfg)
+    logger.info(
+        "✓ managed-agent Gateway READY (use-vault + websearch): %s",
+        gateway_url or gateway_arn,
+    )
+
+    _delete_legacy_use_vault_gateway(control)
+    # Drop obsolete IAM role from the previous gateway-use-vault name if unused.
+    legacy_role = f"role-agentcore-gateway-use-vault-for-{project_name}"
+    if legacy_role != role_name:
+        try:
+            for pname in iam_client.list_role_policies(RoleName=legacy_role).get(
+                "PolicyNames", []
+            ):
+                iam_client.delete_role_policy(RoleName=legacy_role, PolicyName=pname)
+            iam_client.delete_role(RoleName=legacy_role)
+            logger.info("✓ Deleted legacy gateway role: %s", legacy_role)
+        except ClientError as exc:
+            if exc.response["Error"]["Code"] != "NoSuchEntity":
+                logger.warning("Could not delete legacy gateway role: %s", exc)
+
+    return shared
+
+
+# Back-compat alias
+ensure_use_vault_gateway = ensure_managed_agent_gateway
+
+
 def import_capability_config() -> None:
-    """Pull AgentCore gateway settings from sibling agent-skills config."""
+    """Pull AgentCore settings from sibling projects, then ensure managed-agent Gateway."""
     sys.path.insert(0, WORKING_DIR)
     from application.managed_capabilities import import_gateway_settings_from_agent_skills
 
     sync_skills_from_agent_skills()
 
     updates = import_gateway_settings_from_agent_skills()
-    if not updates:
+    if updates:
+        # Do not let sibling websearch gateway overwrite our project Gateway.
+        for key in list(updates):
+            if key.startswith("agentcore_websearch_gateway_"):
+                updates.pop(key, None)
+        cfg = load_config()
+        cfg.update(updates)
+        save_config(cfg)
+        logger.info(
+            "Imported gateway settings: %s",
+            ", ".join(sorted(updates.keys())),
+        )
+    else:
         logger.info("No agent-skills gateway settings found to import")
-        return
-    cfg = load_config()
-    cfg.update(updates)
-    save_config(cfg)
-    logger.info(
-        "Imported gateway settings: %s",
-        ", ".join(sorted(updates.keys())),
-    )
+
+    logger.info("Ensuring managed-agent AgentCore Gateway (use-vault + websearch)…")
+    ensure_managed_agent_gateway()
 
 
 def create_managed_agent_resources(role_arn: str) -> tuple[str, str]:
@@ -339,7 +816,7 @@ def create_managed_agent_resources(role_arn: str) -> tuple[str, str]:
             model_id=DEFAULT_MODEL_ID,
             system=DEFAULT_SYSTEM,
             account_id=account_id,
-            mcp_names=["websearch"],
+            mcp_names=["websearch", "use-vault"],
             preferred_id=preferred_id,
         )
         logger.info("✓ Agent: %s", agent_id)

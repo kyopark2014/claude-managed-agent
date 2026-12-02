@@ -7,6 +7,7 @@ import argparse
 import json
 import logging
 import os
+import time
 from typing import Any
 
 import boto3
@@ -15,6 +16,10 @@ from botocore.exceptions import ClientError
 project_name = "claude-managed-agent"
 region = os.environ.get("AWS_REGION") or os.environ.get("AWS_DEFAULT_REGION") or "us-west-2"
 ROLE_NAME_PREFIX = "AmazonBedrockClaudeManagedAgentsServiceRole"
+MANAGED_AGENT_GATEWAY_NAME = "managed-agent"
+LEGACY_USE_VAULT_GATEWAY_NAME = "gateway-use-vault"
+MANAGED_AGENT_GATEWAY_ROLE = f"role-agentcore-gateway-managed-agent-for-{project_name}"
+LEGACY_USE_VAULT_GATEWAY_ROLE = f"role-agentcore-gateway-use-vault-for-{project_name}"
 
 WORKING_DIR = os.path.dirname(os.path.abspath(__file__))
 CONFIG_PATH = os.path.join(WORKING_DIR, "application", "config.json")
@@ -55,6 +60,15 @@ def role_name_from_arn(role_arn: str) -> str | None:
     return role_arn.rsplit("/", 1)[-1]
 
 
+def confirm(prompt: str, *, default_no: bool = True) -> bool:
+    """Ask y/N (default No) or Y/n. Empty input follows default_no."""
+    suffix = " [y/N] " if default_no else " [Y/n] "
+    answer = input(prompt + suffix).strip().lower()
+    if not answer:
+        return not default_no
+    return answer in {"y", "yes"}
+
+
 def delete_inline_policies(role_name: str) -> None:
     try:
         paginator = iam_client.get_paginator("list_role_policies")
@@ -81,7 +95,7 @@ def detach_managed_policies(role_name: str) -> None:
 
 
 def delete_service_role(role_arn: str | None) -> None:
-    logger.info("[1/2] Deleting IAM service role")
+    logger.info("[1/3] Deleting IAM service role")
     name = role_name_from_arn(role_arn or "")
     if not name:
         logger.info("  No role ARN in config; skipping")
@@ -105,16 +119,16 @@ def delete_service_role(role_arn: str | None) -> None:
 
 def archive_managed_resources(cfg: dict[str, Any], *, archive: bool) -> None:
     if not archive:
-        logger.info("[2/2] Skipping agent/environment archive (pass --archive to enable)")
+        logger.info("[2/3] Skipping agent/environment archive (pass --archive to enable)")
         return
 
     agent_id = (cfg.get("claude_managed_agent_id") or "").strip()
     environment_id = (cfg.get("claude_managed_environment_id") or "").strip()
     if not agent_id and not environment_id:
-        logger.info("[2/2] No agent/environment IDs to archive")
+        logger.info("[2/3] No agent/environment IDs to archive")
         return
 
-    logger.info("[2/2] Archiving Claude Managed Agents resources")
+    logger.info("[2/3] Archiving Claude Managed Agents resources")
     try:
         from anthropic import AnthropicBedrock
     except ImportError:
@@ -151,6 +165,114 @@ def clear_config_ids() -> None:
     logger.info("Cleared Managed Agents IDs from %s", CONFIG_PATH)
 
 
+def _find_gateway_id(control, name: str) -> str | None:
+    next_token = None
+    while True:
+        kwargs: dict[str, Any] = {}
+        if next_token:
+            kwargs["nextToken"] = next_token
+        resp = control.list_gateways(**kwargs)
+        for item in resp.get("items") or []:
+            if item.get("name") == name:
+                return item.get("gatewayId")
+        next_token = resp.get("nextToken")
+        if not next_token:
+            return None
+
+
+def delete_managed_agent_gateway(*, force: bool = False) -> None:
+    """Delete project Gateway ``managed-agent`` (+ legacy gateway-use-vault).
+
+    Always prompts unless ``force`` (``--yes``). Default answer is No.
+    """
+    logger.info("[3/3] AgentCore Gateway (%s)", MANAGED_AGENT_GATEWAY_NAME)
+    cfg = load_config()
+    gateway_id = (
+        (cfg.get("agentcore_managed_agent_gateway_id") or "").strip()
+        or (cfg.get("agentcore_use_vault_gateway_id") or "").strip()
+    )
+    control = boto3.client("bedrock-agentcore-control", region_name=region)
+    if not gateway_id:
+        gateway_id = _find_gateway_id(control, MANAGED_AGENT_GATEWAY_NAME) or ""
+
+    legacy_id = _find_gateway_id(control, LEGACY_USE_VAULT_GATEWAY_NAME) or ""
+    if not gateway_id and not legacy_id:
+        logger.info("  No managed-agent / legacy use-vault gateway found; skipping")
+        return
+
+    label = MANAGED_AGENT_GATEWAY_NAME
+    if gateway_id:
+        label = f"{MANAGED_AGENT_GATEWAY_NAME} ({gateway_id})"
+    if not force:
+        if not confirm(
+            f"Delete AgentCore Gateway {label} (use-vault + websearch targets)?",
+            default_no=True,
+        ):
+            logger.info("  Keeping AgentCore Gateway (default: No)")
+            return
+
+    for gid, gname in (
+        (gateway_id, MANAGED_AGENT_GATEWAY_NAME),
+        (legacy_id, LEGACY_USE_VAULT_GATEWAY_NAME),
+    ):
+        if not gid:
+            continue
+        try:
+            for target in control.list_gateway_targets(gatewayIdentifier=gid).get(
+                "items"
+            ) or []:
+                tid = target.get("targetId")
+                if not tid:
+                    continue
+                try:
+                    control.delete_gateway_target(
+                        gatewayIdentifier=gid, targetId=tid
+                    )
+                    logger.info("  ✓ Deleted target %s on %s", tid, gname)
+                except ClientError as exc:
+                    logger.warning("  Could not delete target %s: %s", tid, exc)
+            for _ in range(30):
+                left = control.list_gateway_targets(gatewayIdentifier=gid).get("items") or []
+                if not left:
+                    break
+                time.sleep(3)
+            control.delete_gateway(gatewayIdentifier=gid)
+            logger.info("  ✓ Deleted gateway %s (%s)", gname, gid)
+        except ClientError as exc:
+            if exc.response["Error"]["Code"] == "ResourceNotFoundException":
+                logger.info("  Gateway already gone: %s", gname)
+            else:
+                logger.error("  Failed to delete gateway %s: %s", gname, exc)
+
+    for role_name in (MANAGED_AGENT_GATEWAY_ROLE, LEGACY_USE_VAULT_GATEWAY_ROLE):
+        try:
+            delete_inline_policies(role_name)
+            detach_managed_policies(role_name)
+            iam_client.delete_role(RoleName=role_name)
+            logger.info("  ✓ Deleted gateway role: %s", role_name)
+        except ClientError as exc:
+            if exc.response["Error"]["Code"] != "NoSuchEntity":
+                logger.warning("  Could not delete gateway role %s: %s", role_name, exc)
+
+    cfg = load_config()
+    for key in list(cfg):
+        if key.startswith("agentcore_managed_agent_gateway_") or key.startswith(
+            "agentcore_use_vault_gateway_"
+        ):
+            cfg.pop(key, None)
+        if key.startswith("agentcore_websearch_gateway_") and (
+            (cfg.get("agentcore_websearch_gateway_name") or "") == MANAGED_AGENT_GATEWAY_NAME
+            or (cfg.get("agentcore_websearch_gateway_id") or "") == gateway_id
+        ):
+            cfg.pop(key, None)
+    for key in (
+        "agentcore_managed_agent_use_vault_target_id",
+        "agentcore_managed_agent_websearch_target_id",
+    ):
+        cfg.pop(key, None)
+    save_config(cfg)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Uninstall Claude Managed Agents resources")
     parser.add_argument(
@@ -161,7 +283,7 @@ def main() -> None:
     parser.add_argument(
         "--yes",
         action="store_true",
-        help="Skip confirmation prompt",
+        help="Skip confirmation prompts (IAM role and Gateway)",
     )
     args = parser.parse_args()
 
@@ -175,15 +297,21 @@ def main() -> None:
     logger.info(
         "environment_id=%s", cfg.get("claude_managed_environment_id") or "(none)"
     )
+    logger.info(
+        "gateway=%s",
+        cfg.get("agentcore_managed_agent_gateway_id")
+        or cfg.get("agentcore_use_vault_gateway_id")
+        or "(lookup by name)",
+    )
 
     if not args.yes:
-        answer = input("Delete IAM role and clear config IDs? [y/N] ").strip().lower()
-        if answer not in {"y", "yes"}:
+        if not confirm("Delete IAM role and clear config IDs?", default_no=True):
             logger.info("Aborted")
             return
 
     delete_service_role(role_arn)
     archive_managed_resources(cfg, archive=args.archive)
+    delete_managed_agent_gateway(force=args.yes)
     clear_config_ids()
     logger.info("Uninstall complete.")
 

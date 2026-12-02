@@ -1,5 +1,6 @@
 # Bedrock Claude Managed Agents에 직접 붙일 수 있는 MCP (AgentCore Gateway)
 websearch
+use-vault
 
 # 아래는 agent-skills 로컬/stdio MCP — Bedrock CMA는 Gateway ARN만 지원.
 # Gateway로 올린 뒤 config.json의 agentcore_*_gateway_* 에 ARN을 넣으면 활성화됩니다.
@@ -8,7 +9,6 @@ websearch
 # aws documentation
 # memory
 # tavily
-# use-vault
 # weather
 # notion
 # gog

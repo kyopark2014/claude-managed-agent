@@ -1,9 +1,9 @@
 {
   "MCP": [
-    "web_fetch",
     "websearch",
-    "aws documentation",
-    "memory"
+    "use-vault"
   ],
-  "SKILL": []
+  "SKILL": [
+    "my-vaults"
+  ]
 }

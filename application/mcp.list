@@ -1,4 +1,1 @@
-# Settings «Gateway» — selectable AgentCore Gateways only
-# managed-agent targets: use-vault, search-note, websearch,
-#   korea_weather, hr_advisor, last30days
 managed-agent

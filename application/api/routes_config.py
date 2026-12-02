@@ -75,7 +75,7 @@ def patch_config(body: DefaultsPatch, request: Request):
             else None
         )
         mcp_servers = (
-            utils.filter_to_available(
+            utils.normalize_gateway_selection(
                 body.default_mcp_servers, utils.load_capability_list("mcp.list")
             )
             if body.default_mcp_servers is not None

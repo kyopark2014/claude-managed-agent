@@ -250,9 +250,8 @@ def create_or_update_service_role() -> str:
     return role_arn
 
 
-# Maintained in this repo for CMA (use-vault MCP guidance + default actor).
-# Do not overwrite from agent-skills on installer sync.
-SKILL_SYNC_SKIP = frozenset({"my-vaults"})
+# CMA-local skills that must not be overwritten by agent-skills sync.
+SKILL_SYNC_SKIP = frozenset()
 
 
 def _skill_has_local_scripts(skill_dir: str) -> bool:
@@ -281,8 +280,8 @@ def _skill_has_local_scripts(skill_dir: str) -> bool:
 def sync_skills_from_agent_skills() -> None:
     """Copy knowledge-only skills from agent-skills (no local scripts/CLI).
 
-    ``my-vaults`` is kept locally (MCP guidance). Script skills need S3/Runtime
-    mount (README 옵션 B) and are not synced into the default CMA layout.
+    Script skills need S3/Runtime mount (README) and are not synced into the
+    default CMA layout.
     """
     src_root = os.path.abspath(
         os.path.join(WORKING_DIR, "..", "agent-skills", "application")
@@ -319,7 +318,6 @@ def sync_skills_from_agent_skills() -> None:
         kept.append(name)
         copied += 1
 
-    # Preserve CMA-local skills (e.g. my-vaults) in the UI list.
     for name in sorted(SKILL_SYNC_SKIP):
         skill_md = os.path.join(dst_skills, name, "SKILL.md")
         if os.path.isfile(skill_md) and name not in kept:
@@ -1262,13 +1260,16 @@ def ensure_managed_agent_mcp_list_and_favorites() -> None:
     rest = [n for n in mcp if n not in required]
     fav["MCP"] = list(dict.fromkeys([*ordered, *rest]))
     if not isinstance(fav.get("SKILL"), list):
-        has_vault = os.path.isfile(
-            os.path.join(
-                WORKING_DIR, "application", "skills", "my-vaults", "SKILL.md"
-            )
+        fav["SKILL"] = []
+    # Drop removed skills (e.g. former my-vaults) from favorites.
+    fav["SKILL"] = [
+        n
+        for n in fav.get("SKILL") or []
+        if isinstance(n, str)
+        and os.path.isfile(
+            os.path.join(WORKING_DIR, "application", "skills", n, "SKILL.md")
         )
-        fav["SKILL"] = ["my-vaults"] if has_vault else []
-    with open(fav_path, "w", encoding="utf-8") as f:
+    ]    with open(fav_path, "w", encoding="utf-8") as f:
         json.dump(fav, f, ensure_ascii=False, indent=2)
         f.write("\n")
     logger.info("✓ Ensured MCP favorites: %s", ", ".join(required))

@@ -2,7 +2,5 @@
   "MCP": [
     "managed-agent"
   ],
-  "SKILL": [
-    "my-vaults"
-  ]
+  "SKILL": []
 }

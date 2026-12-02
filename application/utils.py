@@ -74,6 +74,35 @@ def filter_to_available(names: list[str] | None, available: list[str]) -> list[s
     return out
 
 
+# Former UI aliases for targets under the shared ``managed-agent`` Gateway.
+_LEGACY_GATEWAY_ALIASES = frozenset({"websearch", "use-vault", "search-note"})
+_DEFAULT_GATEWAY = "managed-agent"
+
+
+def normalize_gateway_selection(
+    names: list[str] | None,
+    available: list[str] | None = None,
+) -> list[str]:
+    """Map legacy target aliases → managed-agent; filter; default if empty."""
+    catalog = available if available is not None else load_capability_list("mcp.list")
+    mapped: list[str] = []
+    for name in names or []:
+        if not isinstance(name, str):
+            continue
+        value = name.strip()
+        if not value:
+            continue
+        if value in _LEGACY_GATEWAY_ALIASES:
+            value = _DEFAULT_GATEWAY
+        mapped.append(value)
+    out = filter_to_available(mapped, catalog) if catalog else mapped
+    if not out and _DEFAULT_GATEWAY in {n.strip() for n in catalog}:
+        return [_DEFAULT_GATEWAY]
+    if not out and not catalog:
+        return [_DEFAULT_GATEWAY]
+    return out
+
+
 def load_user_settings(user_id: str | None) -> dict[str, object]:
     path = get_user_settings_path(user_id)
     try:
@@ -145,7 +174,7 @@ def get_user_tool_defaults(user_id: str | None) -> tuple[list[str], list[str]]:
     raw_mcp = list(mcp_servers) if isinstance(mcp_servers, list) else fav_mcp
     return (
         filter_to_available(raw_skills, available_skills) if available_skills else raw_skills,
-        filter_to_available(raw_mcp, available_mcp) if available_mcp else raw_mcp,
+        normalize_gateway_selection(raw_mcp, available_mcp),
     )
 
 

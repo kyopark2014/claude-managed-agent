@@ -56,16 +56,26 @@ def _resolve_tool_defaults(user_id: str, skills, mcp_servers):
         utils.filter_to_available(resolved_skills, available_skills)
         if available_skills
         else resolved_skills,
-        utils.filter_to_available(resolved_mcp, available_mcp)
-        if available_mcp
-        else resolved_mcp,
+        utils.normalize_gateway_selection(resolved_mcp, available_mcp),
     )
+
+
+def _normalize_task_gateways(task: dict) -> dict:
+    """Rewrite legacy Gateway aliases on task payloads (mutates mcp_servers)."""
+    if not isinstance(task, dict):
+        return task
+    available = utils.load_capability_list("mcp.list")
+    task["mcp_servers"] = utils.normalize_gateway_selection(
+        task.get("mcp_servers") or [], available
+    )
+    return task
 
 
 @router.get("")
 def list_tasks(request: Request, limit: int = 100):
     user_id = require_user_id(request)
-    return {"tasks": task_store.list_tasks(user_id, limit=limit)}
+    tasks = task_store.list_tasks(user_id, limit=limit)
+    return {"tasks": [_normalize_task_gateways(t) for t in tasks]}
 
 
 @router.post("")
@@ -93,7 +103,7 @@ def create_task(body: TaskCreate, request: Request):
         ),
     )
     flush_persist(user_id)
-    return task
+    return _normalize_task_gateways(task)
 
 
 @router.patch("/{task_id}")
@@ -110,13 +120,13 @@ def patch_task(task_id: str, body: TaskPatch, request: Request):
             )
     if "mcp_servers" in fields:
         available_mcp = utils.load_capability_list("mcp.list")
-        if available_mcp:
-            fields["mcp_servers"] = utils.filter_to_available(
-                fields["mcp_servers"], available_mcp
-            )
+        fields["mcp_servers"] = utils.normalize_gateway_selection(
+            fields["mcp_servers"], available_mcp
+        )
     task = task_store.update_task(task_id, user_id, **fields)
     if not task:
         raise HTTPException(status_code=404, detail="Task not found")
+    task = _normalize_task_gateways(task)
     if body.skills is not None or body.mcp_servers is not None:
         utils.save_user_tool_defaults(
             user_id,

@@ -41,10 +41,7 @@ GATEWAY_MCP_MAP: dict[str, dict[str, str]] = {
     "websearch": {**_MANAGED_AGENT_GATEWAY_KEYS},
 }
 
-# Local skill that needs vault scripts — on CMA prefer the Gateway instead.
-SKILL_TO_GATEWAY_MCP: dict[str, str] = {
-    "my-vaults": "managed-agent",
-}
+SKILL_TO_GATEWAY_MCP: dict[str, str] = {}
 
 DEFAULT_VAULT_ACTOR_ID = "kyopark2014@gmail.com"
 
@@ -238,11 +235,7 @@ def augment_mcp_for_skills(
     mcp_servers: list[str] | None,
     skill_names: list[str] | None,
 ) -> list[str]:
-    """Ensure Gateway MCPs required by selected skills are also selected.
-
-    Example: selecting ``my-vaults`` auto-attaches ``managed-agent`` so vault work
-    does not rely on sandbox scripts that CMA has not mounted.
-    """
+    """Ensure Gateway MCPs required by selected skills are also selected."""
     out: list[str] = []
     seen: set[str] = set()
     for name in mcp_servers or []:

@@ -122,12 +122,18 @@ export function Sidebar({
   const [documentsSyncPopupOpen, setDocumentsSyncPopupOpen] = useState(false);
   const { theme, setTheme } = useTheme();
   const skills = activeTask?.skills ?? config?.default_skills ?? [];
-  const mcpServers = activeTask?.mcp_servers ?? config?.default_mcp_servers ?? [];
-  // Catalog from mcp.list, plus any selected orphans so count/list stay in sync.
-  const mcpOptions = [
-    ...(config?.mcp_servers ?? []),
-    ...mcpServers.filter((name) => !(config?.mcp_servers ?? []).includes(name)),
-  ];
+  const mcpCatalog = config?.mcp_servers ?? [];
+  // Gateway picker shows only mcp.list. Legacy aliases (websearch/use-vault) are
+  // ignored; if nothing valid is selected, default to managed-agent.
+  const rawGateways = activeTask?.mcp_servers ?? config?.default_mcp_servers ?? [];
+  const filteredGateways = rawGateways.filter((name) => mcpCatalog.includes(name));
+  const mcpServers =
+    filteredGateways.length > 0
+      ? filteredGateways
+      : mcpCatalog.includes("managed-agent")
+        ? ["managed-agent"]
+        : filteredGateways;
+  const mcpOptions = mcpCatalog;
   const modelName = activeTask?.model_name ?? config?.default_model ?? "";
   const brandTitle = formatBrandTitle(config?.projectName ?? "agent", userId);
   const pinnedTasks = tasks.filter((task) => task.pinned);

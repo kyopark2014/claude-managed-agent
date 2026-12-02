@@ -402,7 +402,7 @@ turn_prompt = managed_capabilities.compose_prompt_with_skills(prompt, skill_list
 ### 스크립트형 Skill이 실패할 때 (옵션 A · B)
 
 기본 environment(`anthropic-self-hosted`)에서는 Skill을 **`SKILL.md` 프롬프트 주입만** 합니다.  
-`my-vaults`처럼 `$WORKING_DIR/skills/.../scripts/*.py` 실행이 전제인 Skill은 샌드박스에 파일이 없어 **검색 시도 후 세션이 멈추거나** 도구 결과가 비게 됩니다.
+`$WORKING_DIR/skills/.../scripts/*.py` 실행이 전제인 Skill은 샌드박스에 파일이 없어 **검색 시도 후 세션이 멈추거나** 도구 결과가 비게 됩니다.
 
 | 옵션 | 요약 | 언제 |
 |------|------|------|
@@ -418,8 +418,7 @@ turn_prompt = managed_capabilities.compose_prompt_with_skills(prompt, skill_list
    - `websearch` → AgentCore managed web-search connector
 3. `config.json`에 `agentcore_managed_agent_gateway_arn` 등이 기록됩니다.
 4. `GATEWAY_MCP_MAP` + `mcp.list`의 **`managed-agent`**로 UI에 노출됩니다. vault·그래프검색·웹검색은 Gateway 내부 타깃으로 포함됩니다.
-5. Task에서 **my-vaults** Skill을 고르면 세션에 **managed-agent Gateway가 자동 부착**됩니다 (`augment_mcp_for_skills`).
-6. 모델은 `vault_search` / `vault_read` 등을 쓰고, `actor_id=kyopark2014@gmail.com`을 넘깁니다. bash로 `read_vault.py`를 돌리지 않습니다.
+5. vault 작업은 Settings에서 **managed-agent** Gateway를 선택한 뒤 `vault_search` / `vault_read` 등을 쓰고, `actor_id=kyopark2014@gmail.com`을 넘깁니다.
 
 ```text
 Settings «Gateway»: managed-agent
@@ -448,7 +447,7 @@ python uninstaller.py --yes    # 확인 생략 (Gateway 포함 삭제)
 
 #### 옵션 B — Skill 패키지를 샌드박스에 마운트
 
-스크립트(`last30days`, `my-vaults` 등)를 bash로 직접 실행하려면 파일이 샌드박스에 있어야 합니다.
+스크립트(`last30days` 등)를 bash로 직접 실행하려면 파일이 샌드박스에 있어야 합니다.
 
 1. `application/skills/`를 S3 prefix에 동기화합니다.
 2. 에이전트/세션에 skill mount를 넣습니다 (`managed_capabilities.build_agent_skills_from_s3`):
@@ -500,7 +499,7 @@ aws s3 sync /tmp/anthropic-skills/skills/xlsx s3://BUCKET/cma-skills/xlsx/
 | 유지 | 삭제 후보 |
 |------|-----------|
 | knowledge-only (`SKILL.md`만, 스크립트 불필요) | `scripts/`가 있고 **옵션 B 마운트 계획이 없는** Skill |
-| Gateway로 대체된 것 (`my-vaults` → **use-vault** MCP) | pptx/xlsx 등 — **마운트 없이** 로컬에만 두면 실행 불가 |
+| vault는 **managed-agent** Gateway(use-vault 타깃) | pptx/xlsx 등 — **마운트 없이** 로컬에만 두면 실행 불가 |
 
 pptx/xlsx를 쓰려면 삭제하지 말고 **위 옵션 B(또는 MCP 대체)** 를 먼저 준비하세요.  
 정리 시 `application/skills/<name>/` 삭제 후 `application/skills.list`에서도 해당 줄을 제거합니다.
@@ -544,13 +543,12 @@ tools=[
 
 - installer가 형제 프로젝트 `agent-skills`에서 **skills 패키지 + skills.list**를 동기화하고, websearch / use-vault Gateway ARN을 `config.json`에 가져오거나 생성합니다.
 - `use-aws`, `memory`, `tavily` 같은 **로컬 stdio MCP**는 Bedrock CMA에 직접 붙일 수 없습니다. Gateway로 올린 뒤 위 절차를 따르세요.
-- vault/웹검색은 UI에서 **managed-agent** MCP(또는 **my-vaults** Skill — Gateway 자동 부착)를 쓰세요.
+- vault/웹검색은 Settings **Gateway**에서 **managed-agent**를 선택하세요.
 
 ### UI에서 쓰는 순서
 
-1. Task 사이드바에서 **Model** / **Skills** / **MCP** 선택  
-   - MCP: **managed-agent** (websearch + use-vault 타깃)  
-   - vault Skill: **my-vaults**(→ managed-agent Gateway 자동 부착)
+1. Task 사이드바에서 **Model** / **Skills** / **Gateway** 선택  
+   - Gateway: **managed-agent** (use-vault / search-note / websearch / … 타깃)
 2. 메시지 전송
 3. 서버 로그에 `Skills attached: …`, `MCP selected: …` 가 보이면 반영된 것입니다
 
@@ -571,7 +569,7 @@ claude-managed-agent/
     ├── chat.py / runtime_mode.py
     ├── claude_agent.py      # Managed Agents 클라이언트
     ├── managed_capabilities.py  # Skill/MCP 매핑
-    ├── skills/              # agent-skills에서 복사
+    ├── skills/              # Script 없는 skill들
     ├── skills.list / mcp.list
     ├── config.json
     ├── api/                 # session / config / tasks / chat

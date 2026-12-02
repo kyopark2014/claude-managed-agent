@@ -167,7 +167,7 @@ python installer.py
 1. `AmazonBedrockClaudeManagedAgentsServiceRole-cmaui` IAM 역할 생성  
    - trust: `bedrock.amazonaws.com` + 로컬 IAM 사용자 AssumeRole  
    - tag: `ManagedAgentsExecutionRole=enabled` (세션 실행에 필수)
-2. Anthropic Bedrock SDK로 agent 생성 (모델 ID는 `us.anthropic.claude-sonnet-5` 형식)
+2. 기존 agent 확인 후 재사용 — `config.json`의 `claude_managed_agent_id` 또는 동일 이름(`claude-managed-agent`) Active agent가 있으면 **새로 만들지 않음**. 없을 때만 생성 (모델 ID: `us.anthropic.claude-sonnet-5`)
 3. `application/config.json`에 agent/environment/role ARN 기록
 
 > Bedrock Managed Agents API는 **IAM 사용자 키가 아니라 assumed-role 자격증명**으로만 호출됩니다. installer가 만든 role을 로컬에서 AssumeRole 한 뒤 세션을 엽니다.

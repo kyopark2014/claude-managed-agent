@@ -306,7 +306,7 @@ def import_capability_config() -> None:
 
 
 def create_managed_agent_resources(role_arn: str) -> tuple[str, str]:
-    logger.info("[2/3] Creating Claude Managed Agents agent + environment")
+    logger.info("[2/3] Resolving Claude Managed Agents agent + environment")
     try:
         from anthropic import AnthropicBedrock
     except ImportError as exc:
@@ -323,6 +323,11 @@ def create_managed_agent_resources(role_arn: str) -> tuple[str, str]:
     environment_id = (
         f"arn:aws:bedrock:{region}:{account_id}:project/default/anthropic-self-hosted"
     )
+    cfg = load_config()
+    preferred_id = (cfg.get("claude_managed_agent_id") or "").strip() or None
+    if preferred_id:
+        logger.info("config.json already has agent_id=%s — will reuse if still active", preferred_id)
+
     # IAM trust/tag propagation often needs a few seconds after role create/update.
     logger.info("Waiting for IAM role to become assumable…")
     time.sleep(8)
@@ -335,17 +340,17 @@ def create_managed_agent_resources(role_arn: str) -> tuple[str, str]:
             system=DEFAULT_SYSTEM,
             account_id=account_id,
             mcp_names=["websearch"],
+            preferred_id=preferred_id,
         )
         logger.info("✓ Agent: %s", agent_id)
         logger.info("✓ Environment: %s", environment_id)
         return agent_id, environment_id
     except Exception as exc:
-        logger.warning("SDK agent create failed (%s).", exc)
-        cfg = load_config()
-        agent_id = (cfg.get("claude_managed_agent_id") or "").strip()
+        logger.warning("SDK agent resolve/create failed (%s).", exc)
+        agent_id = preferred_id or ""
         if not agent_id:
             logger.error(
-                "Could not create agent automatically. "
+                "Could not resolve/create agent automatically. "
                 "Trust/assume-role may still be propagating — re-run installer, "
                 "or create an agent in the Bedrock console and set "
                 "claude_managed_agent_id in application/config.json."

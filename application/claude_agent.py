@@ -168,6 +168,80 @@ def _session_create_kwargs(
     return kwargs
 
 
+def _agent_created_at_key(agent: Any) -> str:
+    created = getattr(agent, "created_at", None)
+    return str(created or "")
+
+
+def list_agents_named(
+    client: AnthropicBedrock,
+    name: str,
+    *,
+    limit_per_page: int = 100,
+) -> list[Any]:
+    """Return non-archived agents whose name matches exactly."""
+    matches: list[Any] = []
+    page = client.beta.agents.list(limit=limit_per_page, include_archived=False)
+    while True:
+        for agent in getattr(page, "data", page) or []:
+            if (getattr(agent, "name", None) or "") == name:
+                matches.append(agent)
+        has_next = getattr(page, "has_next_page", None)
+        if callable(has_next):
+            if not has_next():
+                break
+        elif not bool(has_next):
+            break
+        get_next = getattr(page, "get_next_page", None)
+        if not callable(get_next):
+            break
+        page = get_next()
+        if page is None:
+            break
+    matches.sort(key=_agent_created_at_key, reverse=True)
+    return matches
+
+
+def find_existing_agent_id(
+    client: AnthropicBedrock,
+    *,
+    name: str,
+    preferred_id: str | None = None,
+) -> str | None:
+    """Prefer config agent_id if still active; else newest agent with the same name."""
+    preferred = (preferred_id or "").strip()
+    if preferred:
+        try:
+            agent = client.beta.agents.retrieve(preferred)
+            if getattr(agent, "archived_at", None):
+                logger.info("Preferred agent %s is archived; looking for name=%s", preferred, name)
+            else:
+                logger.info("Reusing preferred agent_id=%s name=%s", preferred, getattr(agent, "name", ""))
+                return preferred
+        except Exception as exc:
+            logger.info("Preferred agent_id %s not usable (%s); searching by name", preferred, exc)
+
+    matches = list_agents_named(client, name)
+    if not matches:
+        return None
+    chosen = matches[0]
+    logger.info(
+        "Reusing existing agent name=%s id=%s (%s match(es))",
+        name,
+        chosen.id,
+        len(matches),
+    )
+    if len(matches) > 1:
+        logger.warning(
+            "Found %s active agents named %r; using newest %s. "
+            "Archive duplicates in the console or via uninstaller --archive.",
+            len(matches),
+            name,
+            chosen.id,
+        )
+    return chosen.id
+
+
 def create_agent(
     *,
     region: str,
@@ -176,9 +250,24 @@ def create_agent(
     model_id: str = "claude-sonnet-5",
     system: str = DEFAULT_SYSTEM,
     mcp_names: list[str] | None = None,
+    force_create: bool = False,
+    preferred_id: str | None = None,
 ) -> str:
-    """Create a Bedrock Claude Managed Agent with tools + AgentCore Gateway MCP."""
+    """Create a Bedrock Claude Managed Agent, or reuse one with the same name.
+
+    By default lists existing agents first so installer re-runs do not spawn duplicates.
+    Pass force_create=True to always create a new agent.
+    """
     client = get_client(region, role_arn=role_arn)
+    if not force_create:
+        existing = find_existing_agent_id(
+            client,
+            name=name,
+            preferred_id=preferred_id,
+        )
+        if existing:
+            return existing
+
     mcp_servers = managed_capabilities.resolve_gateway_mcp_servers(mcp_names)
     tools = managed_capabilities.build_agent_tools(mcp_servers)
     create_kwargs: dict[str, Any] = {
@@ -235,13 +324,14 @@ def ensure_managed_resources(
         )
         agent_id = cfg["agent_id"]
         if not agent_id:
-            logger.info("No agent_id in config; creating Claude Managed Agent…")
+            logger.info("No agent_id in config; resolve or create Claude Managed Agent…")
             agent_id = create_agent(
                 region=region,
                 role_arn=api_role_arn,
                 name=full.get("projectName") or "claude-managed-agent",
                 model_id=resolve_model_id(model_name),
                 system=cfg["system"],
+                preferred_id=None,
             )
 
         full["claude_managed_agent_id"] = agent_id
@@ -298,7 +388,7 @@ def run_managed_session(
     logger.info("Session created: %s", session_id)
 
     if notification_queue is not None:
-        notification_queue.notify(f"Claude Managed Agents session: {session_id}")
+        notification_queue.notify(f"Agent session: {session_id}")
         if skill_list:
             notification_queue.notify(f"Skills attached: {', '.join(skill_list)}")
         if mcp_servers:
@@ -317,6 +407,8 @@ def run_managed_session(
                 }
             ],
         )
+        if notification_queue is not None:
+            notification_queue.notify("Turn submitted; waiting for result…")
         for event in stream:
             etype = getattr(event, "type", None) or (
                 event.get("type") if isinstance(event, dict) else None
@@ -402,6 +494,8 @@ def create_agent_and_environment(
     system: str = DEFAULT_SYSTEM,
     account_id: str | None = None,
     mcp_names: list[str] | None = None,
+    force_create: bool = False,
+    preferred_id: str | None = None,
 ) -> tuple[str, str]:
     agent_id = create_agent(
         region=region,
@@ -410,6 +504,8 @@ def create_agent_and_environment(
         model_id=model_id,
         system=system,
         mcp_names=mcp_names if mcp_names is not None else ["websearch"],
+        force_create=force_create,
+        preferred_id=preferred_id,
     )
     acct = account_id or str(
         boto3.client("sts", region_name=region).get_caller_identity()["Account"]

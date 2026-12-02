@@ -79,6 +79,13 @@ function formatToolResultLabel(
   return `Tool result: ${tool}`;
 }
 
+/** Collapsed summary: show the notify text as-is (no extra Session:/Info: prefix). */
+function formatInfoLabel(data: string | undefined): string {
+  const line = (data || "").trim().split("\n")[0]?.trim() || "";
+  if (!line) return "Info";
+  return line.length > 120 ? `${line.slice(0, 117)}…` : line;
+}
+
 export function ToolCallCard({ event }: Props) {
   const skillName = skillNameFromEvent(event);
   if (event.type === "tool") {
@@ -108,7 +115,7 @@ export function ToolCallCard({ event }: Props) {
   }
   return (
     <details className="tool-card">
-      <summary>Info</summary>
+      <summary>{formatInfoLabel(event.data)}</summary>
       <pre>{formatToolPayload(event.data)}</pre>
     </details>
   );

@@ -64,8 +64,12 @@ def build_skill_prompt_block(skill_names: list[str] | None) -> str:
         return ""
     parts: list[str] = [
         "## Attached skills",
-        "Use these skills when relevant. Paths under `skills/<name>/` refer to the "
-        "local skill package copied from agent-skills; prefer sandbox tools when available.",
+        "These are optional capabilities for this task. "
+        "Do **not** summarize, list, or introduce them unless the user asks about "
+        "skills or the request clearly needs one. "
+        "For greetings or unrelated small talk, reply normally and ignore this block. "
+        "Paths under `skills/<name>/` refer to the local skill package copied from "
+        "agent-skills; prefer sandbox tools when available.",
     ]
     for name in names:
         body = read_skill_markdown(name)

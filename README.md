@@ -412,7 +412,7 @@ turn_prompt = managed_capabilities.compose_prompt_with_skills(prompt, skill_list
 #### 옵션 A — `managed-agent` Gateway MCP (권장)
 
 1. ob-note `use-vault` AgentCore **Runtime**이 이미 있어야 합니다 (`ob-note/MCP/use-vault`).
-2. installer가 프로젝트 IAM Gateway **`managed-agent`**를 만들고(없으면 생성) 타깃을 붙입니다.  
+2. installer가 프로젝트 IAM Gateway **`managed-agent`**를 만들고(없으면 생성) 타깃을 붙입니다. MCP `supportedVersions`는 `2025-03-26`, `2025-06-18`, `2025-11-25`, `2026-07-28`입니다.
    - `use-vault` → Runtime MCP URL (형제 `ob-note/MCP/use-vault`)  
    - `search-note` → Runtime MCP URL (형제 `ob-note/MCP/search-note`)  
    - `websearch` → AgentCore managed web-search connector

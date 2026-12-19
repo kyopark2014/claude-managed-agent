@@ -335,6 +335,14 @@ def sync_skills_from_agent_skills() -> None:
 
 
 MANAGED_AGENT_GATEWAY_NAME = "managed-agent"
+# Keep handshake versions so older MCP clients still connect. 2026-07-28 is
+# required for the SDK auto-mode `server/discover` probe (otherwise HTTP 400).
+MCP_SUPPORTED_VERSIONS = (
+    "2025-03-26",
+    "2025-06-18",
+    "2025-11-25",
+    "2026-07-28",
+)
 LEGACY_USE_VAULT_GATEWAY_NAME = "gateway-use-vault"
 USE_VAULT_TARGET_NAME = "use-vault"
 SEARCH_NOTE_TARGET_NAME = "search-note"
@@ -766,6 +774,73 @@ def _wait_status(get_fn, *, label: str, timeout: int = 600) -> dict[str, Any]:
     raise TimeoutError(f"Timed out waiting for {label}")
 
 
+def _mcp_protocol_configuration() -> dict[str, Any]:
+    return {"mcp": {"supportedVersions": list(MCP_SUPPORTED_VERSIONS)}}
+
+
+def _gateway_supported_versions(gateway: dict[str, Any]) -> list[str]:
+    mcp = ((gateway.get("protocolConfiguration") or {}).get("mcp") or {})
+    versions = mcp.get("supportedVersions") or []
+    return [str(v) for v in versions]
+
+
+def _ensure_gateway_mcp_versions(control, gateway_id: str) -> dict[str, Any]:
+    """Advertise current MCP versions on an existing Gateway.
+
+    UpdateGateway replaces the whole configuration, so required fields and any
+    optional fields already present are sent back with supportedVersions.
+    """
+    gateway = control.get_gateway(gatewayIdentifier=gateway_id)
+    current = _gateway_supported_versions(gateway)
+    wanted = list(MCP_SUPPORTED_VERSIONS)
+    if set(current) == set(wanted):
+        logger.info(
+            "✓ Gateway %s MCP versions already %s", gateway_id, ", ".join(wanted)
+        )
+        return gateway
+
+    kwargs: dict[str, Any] = {
+        "gatewayIdentifier": gateway_id,
+        "name": gateway["name"],
+        "roleArn": gateway["roleArn"],
+        "protocolType": gateway.get("protocolType") or "MCP",
+        "protocolConfiguration": _mcp_protocol_configuration(),
+        "authorizerType": gateway["authorizerType"],
+    }
+    if gateway.get("description"):
+        kwargs["description"] = gateway["description"]
+    for key in (
+        "authorizerConfiguration",
+        "kmsKeyArn",
+        "interceptorConfigurations",
+        "customTransformConfiguration",
+        "policyEngineConfiguration",
+        "exceptionLevel",
+        "wafConfiguration",
+        "domainOverride",
+    ):
+        if gateway.get(key) is not None:
+            kwargs[key] = gateway[key]
+
+    logger.info(
+        "Updating gateway %s MCP versions: %s → %s",
+        gateway_id,
+        current or ["(default 2025-03-26)"],
+        wanted,
+    )
+    control.update_gateway(**kwargs)
+    updated = _wait_status(
+        lambda: control.get_gateway(gatewayIdentifier=gateway_id),
+        label=f"gateway {gateway_id} protocol versions",
+    )
+    logger.info(
+        "✓ Gateway %s MCP versions: %s",
+        gateway_id,
+        ", ".join(_gateway_supported_versions(updated) or wanted),
+    )
+    return updated
+
+
 def _find_gateway_by_name(control, name: str) -> str | None:
     next_token = None
     while True:
@@ -1087,6 +1162,7 @@ def ensure_managed_agent_gateway() -> dict[str, str]:
             ),
             roleArn=role_arn,
             protocolType="MCP",
+            protocolConfiguration=_mcp_protocol_configuration(),
             authorizerType="AWS_IAM",
             tags={"project": project_name},
         )
@@ -1097,6 +1173,7 @@ def ensure_managed_agent_gateway() -> dict[str, str]:
         lambda: control.get_gateway(gatewayIdentifier=gateway_id),
         label=f"gateway {gateway_id}",
     )
+    gateway = _ensure_gateway_mcp_versions(control, gateway_id)
 
     vault_target_id = _ensure_mcp_runtime_target(
         control,
@@ -1269,7 +1346,8 @@ def ensure_managed_agent_mcp_list_and_favorites() -> None:
         and os.path.isfile(
             os.path.join(WORKING_DIR, "application", "skills", n, "SKILL.md")
         )
-    ]    with open(fav_path, "w", encoding="utf-8") as f:
+    ]
+    with open(fav_path, "w", encoding="utf-8") as f:
         json.dump(fav, f, ensure_ascii=False, indent=2)
         f.write("\n")
     logger.info("✓ Ensured MCP favorites: %s", ", ".join(required))

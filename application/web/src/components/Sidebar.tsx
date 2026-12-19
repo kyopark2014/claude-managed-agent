@@ -319,12 +319,12 @@ export function Sidebar({
               className={`brand brand-graph-btn${knowledgeGraphEnabled ? "" : " is-disabled"}`}
               title={
                 knowledgeGraphEnabled
-                  ? "Knowledge Graph 보기"
-                  : "Knowledge Graph가 꺼져 있습니다"
+                  ? "Conversation Map 보기"
+                  : "Conversation Map이 꺼져 있습니다"
               }
               aria-label={
                 knowledgeGraphEnabled
-                  ? `${brandTitle} Knowledge Graph 보기`
+                  ? `${brandTitle} Conversation Map 보기`
                   : brandTitle
               }
               aria-disabled={!knowledgeGraphEnabled}
@@ -502,7 +502,7 @@ export function Sidebar({
               </label>
               <label className="sidebar-menu-btn settings-toggle">
                 <KnowledgeGraphIcon className="sidebar-icon" />
-                <span>Knowledge Graph</span>
+                <span>Conversation Map</span>
                 <input
                   type="checkbox"
                   checked={knowledgeGraphEnabled}

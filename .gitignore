@@ -2,6 +2,10 @@ __pycache__/
 *.py[cod]
 .pytest_cache/
 .session_storage/
+application/.workspaces/
+application/tool-runner/
+application/.tool-runner-build/
+application/.tool-runner-extract/
 application/data/
 node_modules/
 application/web/dist/

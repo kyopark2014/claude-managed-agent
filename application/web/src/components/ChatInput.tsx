@@ -392,7 +392,7 @@ export function ChatInput({
               <span className="chat-add-menu-text">
                 <span className="chat-add-menu-label">Load files</span>
                 <span className="chat-add-menu-desc">
-                  .session_storage에 올리고 절대 경로로 전달
+                  tool runner 작업 폴더에 올리고 경로로 전달
                 </span>
               </span>
             </button>

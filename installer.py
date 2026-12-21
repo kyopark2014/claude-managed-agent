@@ -250,6 +250,62 @@ def create_or_update_service_role() -> str:
     return role_arn
 
 
+TOOL_RUNNER_ROLE_NAME = "CmaSelfHostedToolRunnerRole-cmaui"
+
+
+def ensure_self_hosted_tool_runner_role() -> str:
+    """Connection-only role for the self-hosted tool runner."""
+    role_arn = f"arn:aws:iam::{account_id}:role/{TOOL_RUNNER_ROLE_NAME}"
+    trust = {
+        "Version": "2012-10-17",
+        "Statement": [
+            {
+                "Effect": "Allow",
+                "Principal": {"AWS": f"arn:aws:iam::{account_id}:root"},
+                "Action": "sts:AssumeRole",
+            }
+        ],
+    }
+    policy = {
+        "Version": "2012-10-17",
+        "Statement": [
+            {
+                "Effect": "Allow",
+                "Action": "bedrock:CreateAnthropicSessionConnection",
+                "Resource": (
+                    f"arn:aws:bedrock:{region}:{account_id}:"
+                    "project/*/anthropic-session/*"
+                ),
+            }
+        ],
+    }
+    logger.info("Ensuring self-hosted tool runner role: %s", TOOL_RUNNER_ROLE_NAME)
+    try:
+        iam_client.create_role(
+            RoleName=TOOL_RUNNER_ROLE_NAME,
+            AssumeRolePolicyDocument=json.dumps(trust),
+            Description="Self-hosted Claude Managed Agents tool runner connection role",
+        )
+        logger.info("✓ Created tool runner role: %s", role_arn)
+    except ClientError as exc:
+        if exc.response["Error"]["Code"] != "EntityAlreadyExists":
+            raise
+        iam_client.update_assume_role_policy(
+            RoleName=TOOL_RUNNER_ROLE_NAME,
+            PolicyDocument=json.dumps(trust),
+        )
+        role_arn = iam_client.get_role(RoleName=TOOL_RUNNER_ROLE_NAME)["Role"]["Arn"]
+        logger.info("✓ Reused tool runner role: %s", role_arn)
+
+    iam_client.put_role_policy(
+        RoleName=TOOL_RUNNER_ROLE_NAME,
+        PolicyName="cma-self-hosted-connect",
+        PolicyDocument=json.dumps(policy),
+    )
+    logger.info("✓ Attached tool runner connection policy")
+    return role_arn
+
+
 # CMA-local skills that must not be overwritten by agent-skills sync.
 SKILL_SYNC_SKIP = frozenset()
 
@@ -1440,7 +1496,12 @@ def create_managed_agent_resources(role_arn: str) -> tuple[str, str]:
         return agent_id, environment_id
 
 
-def write_application_config(role_arn: str, agent_id: str, environment_id: str) -> None:
+def write_application_config(
+    role_arn: str,
+    agent_id: str,
+    environment_id: str,
+    tool_runner_role_arn: str = "",
+) -> None:
     logger.info("[3/3] Writing application/config.json")
     cfg = load_config()
     # Keep a previously working agent_id if create failed this run.
@@ -1457,6 +1518,8 @@ def write_application_config(role_arn: str, agent_id: str, environment_id: str) 
             "claude_managed_environment_id": environment_id,
             "claude_managed_role_arn": role_arn,
             "claude_managed_api_role_arn": role_arn,
+            "claude_managed_tool_runner_role_arn": tool_runner_role_arn
+            or (cfg.get("claude_managed_tool_runner_role_arn") or ""),
             "installed_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
         }
     )
@@ -1468,12 +1531,16 @@ def main() -> None:
     logger.info("Account=%s Region=%s Project=%s", account_id, region, project_name)
 
     role_arn = create_or_update_service_role()
+    tool_runner_role_arn = ensure_self_hosted_tool_runner_role()
     agent_id, environment_id = create_managed_agent_resources(role_arn)
-    write_application_config(role_arn, agent_id, environment_id)
+    write_application_config(
+        role_arn, agent_id, environment_id, tool_runner_role_arn
+    )
 
     logger.info("")
     logger.info("Install complete.")
     logger.info("  role_arn       = %s", role_arn)
+    logger.info("  tool_runner    = %s", tool_runner_role_arn)
     logger.info("  agent_id       = %s", agent_id or "(set manually)")
     logger.info("  environment_id = %s", environment_id)
     logger.info("")

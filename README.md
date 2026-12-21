@@ -30,9 +30,11 @@ FastAPI (application/server.py)   ← 로컬
     │  chat → claude_agent.run_managed_session
     ▼
 Claude Managed Agents (Amazon Bedrock)
-    │  agent loop / tools / sandbox
+    │  agent loop / tool calls
     ▼
-Customer AWS account (IAM role, optional AgentCore Runtime)
+Customer AWS account
+  IAM role + tool runner
+  (AgentCore Runtime 또는 Self Hosted Tool Runner)
 ```
 
 | 구분 | 경로 | 역할 |
@@ -79,7 +81,7 @@ Bedrock CMA에서는 Anthropic 호스팅의 `web_search` / `web_fetch` 내장 �
 |------|------|-------------|
 | **Claude Managed Agents for Amazon Bedrock** | AWS | **사용** (`AnthropicBedrock`) |
 | Claude Platform on AWS | Anthropic (Marketplace) | 미사용 |
-| Self-hosted Claude Managed Agents | 고객 | 미사용 (환경 ARN fallback만) |
+| Self-hosted Claude Managed Agents | 고객 | 미사용. Bedrock의 self-hosted sandbox는 [Self Hosted Tool Runner](#self-hosted-tool-runner) |
 
 Bedrock 버전 특징:
 
@@ -102,10 +104,10 @@ Bedrock 버전 특징:
 | 대상 | VPC 제한 |
 |------|----------|
 | Agent 루프·세션·모델 호출 (Bedrock CMA) | 고객 VPC에 넣지 않음. **IAM**으로 접근 제어 |
-| bash/파일 도구 샌드박스 | **AgentCore Runtime을 environment로 붙이면** `networkMode: VPC` + subnet/SG로 제한 가능 |
+| bash/파일 도구 샌드박스 | **AgentCore Runtime을 environment로 붙이면** `networkMode: VPC` + subnet/SG로 제한 가능. self-hosted는 tool runner가 떠 있는 머신/컨테이너의 네트워크를 따름 |
 | AgentCore Gateway / Runtime API | VPC 엔드포인트(PrivateLink)로 **사설망에서만** 호출 가능 |
 
-이 프로젝트는 Runtime 없이 `anthropic-self-hosted` environment를 쓰므로, **도구 쪽 VPC 네트워크 제한은 적용되어 있지 않습니다.** 사설 DB·내부 API만 닿게 하려면 AgentCore Runtime을 VPC 모드로 연결해야 합니다.
+이 프로젝트는 Runtime 없이 `anthropic-self-hosted` environment를 쓰므로, **도구 쪽 VPC 네트워크 제한은 적용되어 있지 않습니다.** 사설 DB·내부 API만 닿게 하려면 AgentCore Runtime을 VPC 모드로 연결하거나, 해당 망에 닿는 머신에서 [Self Hosted Tool Runner](#self-hosted-tool-runner)를 운영해야 합니다.
 
 Runtime VPC 모드 참고:
 
@@ -121,29 +123,29 @@ Runtime VPC 모드 참고:
 arn:aws:bedrock:{region}:{account-id}:project/default/anthropic-self-hosted
 ```
 
-**형식상 AWS(Bedrock) 리소스 ARN**입니다. 다만 EC2·Lambda처럼 직접 만든 인프라가 아니라, **계정에 묶인 Bedrock project 경로**입니다.
+**형식상 AWS(Bedrock) 리소스 ARN**입니다. EC2·Lambda처럼 직접 만든 인프라가 아니라, **계정 Bedrock project의 self-hosted environment ID**입니다. 공식 문서 기준으로 세션의 `environment_id`에 이 값을 넣으면 도구는 **내가 띄운 tool runner**에서 실행됩니다.
 
 | 구분 | 설명 |
 |------|------|
 | AWS 리소스인가? | **예.** `arn:aws:bedrock:...` → Bedrock 네임스페이스의 계정 스코프 식별자 |
-| 내가 프로비저닝한 서버인가? | **아니요.** VPC ENI나 AgentCore Runtime을 띄운 것이 아님 |
-| 무엇을 가리키나? | CMA 세션이 “도구를 어디에 돌릴지” 고를 때 쓰는 **environment 참조** (이 프로젝트 기본값) |
 | AgentCore Runtime인가? | **아님.** Runtime을 쓰려면 Runtime ARN을 environment로 따로 넣음 |
+| 무엇을 가리키나? | 프로젝트 ARN 뒤에 `/anthropic-self-hosted`를 붙인 **self-hosted sandbox ID** |
+| 도구는 어디서 실행되나? | 내가 머신 또는 컨테이너에 띄운 **tool runner**. 세션 1개당 tool runner 1개 |
 
-이름에 `self-hosted`가 있어 Anthropic 문서의 **Self-hosted sandbox**(고객이 worker를 돌림)와 헷갈리기 쉽습니다.  
-여기서의 `project/default/anthropic-self-hosted`는 Bedrock CMA preview에서 쓰는 **기본 project/environment ARN 패턴**에 가깝고, “내가 self-hosted worker를 운영 중”이라는 뜻은 아닙니다.
+이 프로젝트의 Web UI는 파일을 첨부한 턴에서 이 ARN으로 세션을 만들고, activation 발급과 tool runner 기동까지 합니다. 첨부 없는 턴과 CLI 데모는 세션만 만듭니다. 수동 운영 절차는 [Self Hosted Tool Runner](#self-hosted-tool-runner), 파일 첨부 흐름은 [CMA에서 파일 첨부하기](#cma에서-파일-첨부하기)를 보세요.
 
 정리:
 
-- **리소스 타입**: 계정 내 Bedrock **project** 식별자 (`claude_managed_environment_id`)
+- **리소스 타입**: 계정 내 Bedrock **project** self-hosted environment (`claude_managed_environment_id`)
 - **루프/세션**: 여전히 Bedrock CMA가 운영
-- **도구 샌드박스 VPC 제한**: 이 ARN만으로는 불가 → AgentCore Runtime(VPC 모드) 등을 environment로 연결해야 함
+- **도구 실행**: self-hosted tool runner, 또는 Runtime ARN으로 바꾼 AgentCore Runtime 샌드박스
+- **도구 샌드박스 VPC 제한**: 이 ARN만으로는 AgentCore VPC 모드가 적용되지 않음
 
 참고:
 
 - [AWS What’s New (2026-12-01)](https://aws.amazon.com/about-aws/whats-new/2026/12/claude-managed-agents-amazon-bedrock-preview/)
-- [Claude Managed Agents overview](https://platform.claude.com/docs/en/managed-agents/overview)
-- [Claude in Amazon Bedrock](https://platform.claude.com/docs/en/build-with-claude/claude-in-amazon-bedrock)
+- [Claude Managed Agents for Amazon Bedrock](https://docs.aws.amazon.com/bedrock/latest/userguide/claude-managed-agents-bedrock.html)
+- [Run the tool runner in a self-hosted environment](https://docs.aws.amazon.com/bedrock/latest/userguide/claude-managed-agents-bedrock-self-hosted.html)
 
 ### AgentCore Runtime으로 바꾸기
 
@@ -152,10 +154,10 @@ arn:aws:bedrock:{region}:{account-id}:project/default/anthropic-self-hosted
 | 항목 | 기본 (`anthropic-self-hosted`) | AgentCore Runtime |
 |------|-------------------------------|-------------------|
 | `claude_managed_environment_id` | `arn:aws:bedrock:{region}:{account}:project/default/anthropic-self-hosted` | `arn:aws:bedrock-agentcore:{region}:{account}:runtime/...` |
-| 도구 실행 위치 | Bedrock project 기본 environment | 세션마다 Runtime 컨테이너(microVM) |
-| 운영 대상 | IAM role 정도 | Runtime + ECR 이미지 + Runtime execution role (+ 선택 VPC) |
-| cold start | 없음(기본 이점) | 첫 메시지에서 컨테이너 기동 지연 가능 |
-| VPC 제한 | 불가 | Runtime `networkMode: VPC`로 가능 |
+| 도구 실행 위치 | 내가 띄운 self-hosted tool runner | 세션마다 Runtime 컨테이너(microVM) |
+| 운영 대상 | 머신/컨테이너, 연결 롤, 세션별 tool runner | Runtime + ECR 이미지 + Runtime execution role (+ 선택 VPC) |
+| 수명 주기 | 내가 시작하고 중지 | 첫 메시지에서 서비스가 컨테이너 시작 |
+| VPC 제한 | tool runner 호스트 네트워크 | Runtime `networkMode: VPC`로 가능 |
 
 #### 1. AgentCore Runtime 준비
 
@@ -224,7 +226,281 @@ python claude_agent.py "uname -a && pwd"
 - 사설 DB·내부 API만 닿게 **VPC 네트워크**를 걸 때
 - Skills/파일을 **이미지·S3/EFS 마운트**로 샌드박스에 넣고 싶을 때
 
-로컬 개발·빠른 응답·cold start 회피가 목표면 기본 `anthropic-self-hosted`를 유지하세요.
+로컬 개발·특정 머신에만 있는 도구/파일이 목표면 [Self Hosted Tool Runner](#self-hosted-tool-runner)를 보세요. 세션별 격리와 호스트 운영 생략이 목표면 AgentCore Runtime을 쓰세요.
+
+## Self Hosted Tool Runner
+
+Self-hosted tool runner는 **Claude Managed Agents for Amazon Bedrock**(프리뷰)의 기능입니다. AgentCore Runtime은 tool runner를 돌리는 환경 두 가지 중 하나입니다. 공식 문서: [Run the tool runner in a self-hosted environment](https://docs.aws.amazon.com/bedrock/latest/userguide/claude-managed-agents-bedrock-self-hosted.html)
+
+### 1. 무엇인가요?
+
+에이전트 루프(모델 호출 및 판단)는 Bedrock 서비스에서 돌아갑니다. `bash`와 파일 도구 호출만 **내가 운영하는 환경**에서 실행됩니다. 이 도구를 실제로 실행하는 프로세스가 **tool runner**입니다.
+
+| | AgentCore Runtime 관리형 샌드박스 | **Self-hosted 샌드박스** |
+|---|---|---|
+| 실행 위치 | 내 계정의 AgentCore Runtime. 세션마다 컨테이너 1개 | **내가 직접 띄운** 머신 또는 컨테이너 |
+| `environment_id` | 런타임 ARN | `프로젝트 ARN/anthropic-self-hosted` |
+| 운영 주체 | 런타임, ECR 이미지, 롤 | 머신, 하드닝, 네트워크, 세션별 tool runner |
+| 수명 주기 | 첫 메시지에 서비스가 컨테이너를 시작 | 내가 시작하고 중지. **tool runner 1개가 세션 1개를 담당** |
+| 쓰는 경우 | 호스트 운영 없이 세션별 격리가 필요할 때 | 도구나 파일이 **특정 머신에만 있을 때**(사내 서버, 로컬 개발 머신 등) |
+
+핵심 특징:
+
+- tool runner가 서비스로 **아웃바운드 연결**만 합니다. 포트를 열지 않으므로 외부에서 접근할 수 없습니다.
+- 다른 파일은 내 머신에 남습니다. 서비스로 가는 것은 대화, 도구 호출, 도구 결과(도구가 읽은 파일 내용 포함)입니다.
+- **S3 폴더·파일 기능은 AgentCore Runtime에서만** 됩니다. self-hosted 세션이 S3를 지정하면 생성 시 거부됩니다.
+
+```mermaid
+sequenceDiagram
+    participant App as 내 애플리케이션
+    participant Svc as Bedrock (에이전트 루프)
+    participant TR as 내 머신의 tool runner
+    App->>Svc: POST /sessions (environment_id = .../anthropic-self-hosted)
+    App->>Svc: POST /sessions/{id}/bedrock/attachment
+    Svc-->>App: activation.json (attachment_token 포함)
+    App->>TR: activation.json을 stdin으로 전달해 실행
+    TR->>Svc: 아웃바운드 연결 (SigV4, 연결 전용 롤)
+    App->>Svc: user.message
+    Svc->>TR: bash / 파일 도구 호출
+    TR-->>Svc: 실행 결과
+    Svc-->>App: 이벤트 스트림
+```
+
+이 프로젝트는 기본 `environment_id`로 같은 self-hosted ARN을 씁니다. 파일을 첨부한 턴에서는 앱이 activation을 발급하고 tool runner를 기동합니다. 수동으로 운영하는 절차는 아래와 같습니다. 파일 첨부 흐름은 [CMA에서 파일 첨부하기](#cma에서-파일-첨부하기)를 보세요.
+
+### 2. 사용 방법
+
+#### Step 0. 사전 준비
+
+- 계정 설정의 **session role**과 caller policy. 모델 호출에는 session role을 씁니다. AgentCore Runtime과 ECR 리포지토리는 필요 없습니다.
+- **tool runner 번들** `claude-managed-agents-tool-runner.zip`: `cma-tool-runner-linux-arm64`, `cma-tool-runner-linux-x86_64`(glibc 2.28 이상), `cma-tool-runner-macos`.
+  - macOS 빌드는 notarize되어 있지 않습니다. `shasum -a 256 bin/cma-tool-runner-macos` 값을 `bin/BUILD-INFO`와 비교한 뒤 `xattr -d com.apple.quarantine bin/cma-tool-runner-macos`를 실행합니다.
+- **연결 전용 롤**: CloudFormation에서 `CreateSelfHostedRole=true`로 배포하면 `CmaSelfHostedToolRunnerRole`이 생깁니다. 직접 만들 때는 아래 권한만 줍니다. caller policy는 `bedrock:CreateAnthropicSessionConnection`을 거부하므로, 연결은 tool runner 롤만 합니다.
+
+```json
+{
+  "Effect": "Allow",
+  "Action": "bedrock:CreateAnthropicSessionConnection",
+  "Resource": "arn:aws:bedrock:us-west-2:ACCOUNT:project/*/anthropic-session/*"
+}
+```
+
+`Resource`에 특정 세션만 적으면 그 세션에만 연결되게 제한할 수 있습니다.
+
+```ini
+# ~/.aws/config
+[profile cma-runner]
+role_arn = arn:aws:iam::ACCOUNT:role/CmaSelfHostedToolRunnerRole
+source_profile = <평소 쓰는 프로필>
+region = us-west-2
+```
+
+이 프로젝트 installer가 만든 session role(`AmazonBedrockClaudeManagedAgentsServiceRole-cmaui`)은 모델 호출·Gateway용입니다. tool runner 연결에는 위의 **연결 전용 롤**을 따로 씁니다. attachment 발급에는 caller/session 쪽에 `bedrock:CreateAnthropicSessionAttachment`가 필요합니다.
+
+#### Step 1. 세션 생성과 activation 발급
+
+1. 에이전트를 조회합니다(`GET /agents/{id}`). `resource_arn`에서 마지막 두 세그먼트를 빼면 프로젝트 ARN이 됩니다. 예: `arn:aws:bedrock:us-west-2:ACCOUNT:project/default`
+2. 세션을 만듭니다.
+
+   ```text
+   POST /sessions
+   {
+     "agent": "agent_...",
+     "environment_id": "arn:aws:bedrock:us-west-2:ACCOUNT:project/default/anthropic-self-hosted"
+   }
+   ```
+
+3. activation을 받아 `activation.json`으로 저장합니다.
+
+   ```text
+   POST /sessions/{session_id}/bedrock/attachment
+   { "workspace_directory": "/mnt/workspace" }
+   ```
+
+   컨테이너에서는 `workspace_directory`를 `/mnt/workspace`로 맞춥니다. 머신에서 직접 실행할 때는 세션 생성 시 `working_directory`를 그 작업 디렉터리의 절대경로로 지정합니다. 응답의 `attachment_token`(`cmat_...`)은 이 응답에서만 볼 수 있으므로, 모델 명령이 읽을 수 없는 곳에 보관하고 세션이 끝나면 삭제하세요.
+
+#### Step 2. tool runner 실행 (컨테이너 권장)
+
+이미지를 빌드합니다. Apple silicon이나 ARM64 Linux 기준입니다.
+
+```bash
+mkdir build && cd build
+cp ../LICENSE ../NOTICE ../THIRD-PARTY-NOTICES ../image/Dockerfile .
+cp ../bin/cma-tool-runner-linux-arm64 cma-tool-runner
+chmod 755 cma-tool-runner
+mkdir workspace
+docker build --pull -t cma-tool-runner-local .
+```
+
+Intel Mac이나 x86-64 Linux에서는 `linux-x86_64` 바이너리를 쓰고 Dockerfile의 `--platform=linux/arm64`를 `linux/amd64`로 바꿉니다.
+
+```bash
+mkdir build && cd build
+cp ../LICENSE ../NOTICE ../THIRD-PARTY-NOTICES .
+cp ../bin/cma-tool-runner-linux-x86_64 cma-tool-runner
+chmod 755 cma-tool-runner
+mkdir workspace
+sed 's|--platform=linux/arm64|--platform=linux/amd64|' ../image/Dockerfile > Dockerfile
+docker build --pull -t cma-tool-runner-local .
+```
+
+`git`, `python3` 같은 에이전트용 도구는 빌드 전에 Dockerfile에 추가합니다.
+
+이미지 기본 entrypoint는 AgentCore 모드이므로 override해서 `self-hosted` 모드로 시작합니다.
+
+```bash
+eval "$(aws configure export-credentials --profile cma-runner --format env)"
+
+docker run -i --rm \
+  -e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY -e AWS_SESSION_TOKEN \
+  -e AWS_REGION=us-west-2 \
+  --entrypoint /opt/cma/bin/cma-tool-runner \
+  cma-tool-runner-local self-hosted < activation.json
+```
+
+**첫 메시지를 보내기 전에** 실행해 두세요. 그래야 첫 도구 호출이 왔을 때 이미 연결되어 있습니다. 이후에는 일반 세션처럼 메시지를 보내고 이벤트를 읽으면 됩니다.
+
+#### 머신에서 직접 실행 (테스트용)
+
+```bash
+mkdir -p ~/cma-workspace/sesn_...
+AWS_PROFILE=cma-runner AWS_REGION=us-west-2 \
+  ./bin/cma-tool-runner-macos self-hosted < activation.json
+```
+
+Linux에서는 `cma-tool-runner-linux-x86_64` 또는 `cma-tool-runner-linux-arm64`를 씁니다. 세션을 만들 때 `working_directory`를 이 디렉터리의 절대경로로 지정해야 합니다. 이 방식은 경계가 없습니다. 모델이 실행한 명령이 내 사용자가 읽을 수 있는 모든 파일(`~/.aws`, SSH 키 등)을 읽을 수 있으므로 시험용으로만 쓰세요.
+
+#### 종료
+
+`DELETE /sessions/{id}`로 세션을 지우고, tool runner는 Ctrl+C나 컨테이너 중지로 직접 멈춥니다. 세션을 지워도 tool runner는 계속 떠 있습니다.
+
+### 3. 보안상 꼭 지킬 점
+
+tool runner는 모델이 요청한 명령을 **샌드박스 없이 자기 OS 사용자 권한으로** 실행합니다. 원칙은 모델에게 주기 싫은 것은 tool runner에게도 주지 않는 것입니다. tool runner는 명령 환경에서 AWS 자격 증명 변수를 제거하지만, 명령은 그 변수가 가리키던 파일을 읽을 수 있습니다.
+
+- 컨테이너로 실행하고 홈 디렉터리나 `~/.aws`를 **마운트하지 않습니다.** 컨테이너 대신 별도 OS 사용자(전용 홈)를 써도 됩니다.
+- 연결 롤에는 `bedrock:CreateAnthropicSessionConnection`만 줍니다. 명령이 그 자격증명을 읽을 수 있기 때문입니다.
+- **EC2에서는** 컨테이너가 인스턴스 롤 자격증명을 얻지 못하게 해야 합니다.
+
+  ```bash
+  aws ec2 modify-instance-metadata-options --instance-id i-... \
+    --http-tokens required --http-put-response-hop-limit 1
+  ```
+
+  컨테이너에서 IMDS 토큰이 나오지 않는지 확인합니다.
+
+  ```bash
+  docker run --rm --entrypoint bash cma-tool-runner-local -c \
+    'exec 3<>/dev/tcp/169.254.169.254/80 && printf "PUT /latest/api/token HTTP/1.1\r\nHost: 169.254.169.254\r\nX-aws-ec2-metadata-token-ttl-seconds: 60\r\n\r\n" >&3 && timeout 3 cat <&3'
+  ```
+
+  토큰이 출력되면 컨테이너가 인스턴스 롤에 닿을 수 있습니다.
+
+- 컨테이너의 아웃바운드는 기본적으로 제한이 없습니다. 내부망 접근을 막으려면 서비스 엔드포인트만 허용하는 egress 규칙을 가진 Docker 네트워크를 쓰세요.
+- 자격증명은 role session이 끝나면(프로필이 assumed role이면 1시간) 만료됩니다. 세션을 그 안에 끝내거나, attachment를 다시 받아 새 tool runner를 띄우세요.
+
+### 4. 동작 규칙과 트러블슈팅
+
+- **activation 하나당 tool runner 하나**만 띄웁니다. 같은 activation으로 둘을 띄우면 한쪽이 exit 1로 종료되고, 그 사이에 호출이 양쪽에서 실행될 수 있습니다.
+- attachment API를 다시 호출하면 새 activation이 발급되고 이전 것은 stale이 됩니다. 이전 tool runner는 종료(exit 1)되므로, 자격증명이 만료됐을 때 교체하는 용도로 쓸 수 있습니다.
+
+| 증상 | 원인 |
+|---|---|
+| usage만 출력하고 종료 | `self-hosted` 인자를 빼먹음 |
+| 읽자마자 종료 | activation 형식 오류 또는 필드 누락 |
+| 연결 로그 없음 또는 403 | 롤에 `CreateAnthropicSessionConnection` 권한이 없거나 다른 계정의 자격증명 |
+| 403 + credentials expired | 자격증명 만료. 갱신 후 재시작 |
+| 404 | 세션 ID나 프로젝트가 틀렸거나 세션이 삭제됨. `attachment_token` 누락 또는 불일치 |
+| 409 또는 replaced 후 종료 | stale activation. 새로 발급 |
+| 연결 쿼터 대기 로그 | 계정 tool runner 연결이 쿼터보다 빠름. 기다린 뒤 다시 연결 |
+| 도구 호출 타임아웃 | 턴 시작 시 tool runner가 미실행 또는 미연결 |
+
+Preview 단계라 API, IAM 액션명, 엔드포인트가 GA 전에 바뀔 수 있습니다.
+
+참고:
+
+- [Run the tool runner in a self-hosted environment](https://docs.aws.amazon.com/bedrock/latest/userguide/claude-managed-agents-bedrock-self-hosted.html)
+- [Claude Managed Agents for Amazon Bedrock](https://docs.aws.amazon.com/bedrock/latest/userguide/claude-managed-agents-bedrock.html)
+- [Set up permissions and prerequisites](https://docs.aws.amazon.com/bedrock/latest/userguide/claude-managed-agents-bedrock-account-setup.html)
+- [AgentCore Runtime으로 바꾸기](#agentcore-runtime으로-바꾸기)
+
+## CMA에서 파일 첨부하기
+
+Bedrock CMA에는 Files API가 없습니다. 이 프로젝트는 self-hosted tool runner를 쓰고, 업로드한 파일을 runner가 볼 수 있는 경로에 둔 뒤 세션의 `sandbox_path`로 알립니다. `sandbox_path`는 파일을 복사하거나 마운트하지 않습니다. 경로가 실제로 있는지도 서비스가 확인하지 않습니다.
+
+### 동작
+
+```text
+UI 업로드
+  POST /api/files/upload   이미지
+  POST /api/files/load     일반 파일
+        │
+        ▼
+application/.workspaces/{user}/uploads/{file}
+        │  채팅 files[] 
+        ▼
+application/.workspaces/{user}/tasks/{task}/uploads/{file}
+        │  Docker면 이 폴더를 /mnt/workspace 에 마운트
+        ▼
+세션 생성
+  working_directory = /mnt/workspace
+  resources = [{ type: sandbox_path, path: /mnt/workspace/uploads }]
+        │
+        ▼
+POST /sessions/{id}/bedrock/attachment
+tool runner 시작 (첫 메시지 전)
+        │
+        ▼
+user.message  — 에이전트가 read/bash로 파일을 읽음
+```
+
+1. UI가 이미지면 `/api/files/upload`, 그 외 파일이면 `/api/files/load`로 올립니다.
+2. 서버는 파일을 `application/.workspaces/{user}/uploads/`에 저장합니다. Load-files 응답의 `workspace_path`는 `/mnt/workspace/uploads/{file}`입니다.
+3. 첨부 파일이 있는 채팅 턴에서 서버는 그 파일을 task 작업 폴더로 복사합니다.
+4. self-hosted 세션을 만들 때 `sandbox_path`로 업로드 폴더를 알립니다. 파일마다 resource를 만들지 않고 폴더 하나를 알립니다.
+5. activation을 받아 tool runner를 시작한 다음 `user.message`를 보냅니다. 프롬프트에는 runner가 여는 경로를 적습니다.
+6. 턴이 끝나면 그 세션의 tool runner를 멈춥니다. 다음 턴은 새 세션을 만들고, 같은 작업 폴더를 다시 연결합니다.
+
+작은 PDF를 메시지 `document` 블록으로 넣는 방식은 쓰지 않습니다. docx, xlsx, csv처럼 문서 블록이 받지 않는 파일도 같은 경로로 처리합니다.
+
+### 사전 준비
+
+- `claude_managed_environment_id`가 `.../project/default/anthropic-self-hosted`여야 합니다. AgentCore Runtime ARN이면 이 파일 첨부 경로는 거절됩니다.
+- Docker가 있으면 tool runner를 컨테이너로 띄우고, task 작업 폴더만 `/mnt/workspace`에 마운트합니다. `~/.aws`와 홈 디렉터리는 마운트하지 않습니다.
+- Docker가 없으면 호스트에서 tool runner를 실행합니다. 이 경우 모델 명령이 현재 사용자 파일을 읽을 수 있으므로 로컬 개발용입니다. `CMA_TOOL_RUNNER_MODE=docker` 또는 `host`로 고정할 수 있습니다.
+- 첫 파일 첨부 때 tool runner 번들을 받습니다. 위치는 `application/tool-runner/`입니다. `CMA_TOOL_RUNNER_BUNDLE`로 다른 경로를 지정할 수 있습니다.
+- 연결 전용 롤은 `CmaSelfHostedToolRunnerRole-cmaui`입니다. 권한은 `bedrock:CreateAnthropicSessionConnection`만 있습니다. `python installer.py`가 이 롤을 만들고 `claude_managed_tool_runner_role_arn`에 기록합니다. 롤이 없으면 첫 첨부 때 생성을 시도합니다.
+- 세션 attachment 발급은 API 롤로 서명합니다. 이 롤에는 `bedrock:CreateAnthropicSessionAttachment`가 필요합니다. 현재 installer 롤의 `bedrock:*`에 포함됩니다.
+- 에이전트 toolset의 `read`가 켜져 있어야 합니다.
+
+번들 수동 다운로드:
+
+```bash
+curl -fsSLO https://docs.aws.amazon.com/bedrock/latest/userguide/samples/claude-managed-agents-tool-runner.zip
+unzip -q claude-managed-agents-tool-runner.zip
+```
+
+### 사용
+
+1. `./run_local.sh`로 UI를 엽니다.
+2. 채팅에 이미지나 Load-files로 파일을 첨부합니다.
+3. “첨부한 파일을 요약해줘”처럼 보냅니다.
+4. 서버 로그에 `Staged … attachment`, `Tool runner started`, `Agent session`이 보이면 연결된 것입니다.
+5. 에이전트 이벤트에 `read` 또는 `bash`가 나오고, 대상이 `/mnt/workspace/uploads/…`이면 파일을 읽은 것입니다.
+
+업로드 파일은 최대 50 MiB입니다. 채팅 메시지에 파일 내용을 직접 넣지 않으므로 요청 본문 2 MiB 제한과는 별개입니다.
+
+### 관련 코드
+
+| 경로 | 역할 |
+|------|------|
+| `application/api/routes_files.py` | 업로드, Load-files, 첨부 파일 보기 |
+| `application/workspace.py` | 사용자 업로드 저장, task 작업 폴더로 복사 |
+| `application/tool_runner.py` | 번들/이미지 준비, 연결 롤, attachment, runner 시작·종료 |
+| `application/claude_agent.py` | `sandbox_path` 세션 생성 후 tool runner 연결 |
+| `application/chat.py` | 채팅 `files`를 managed session으로 전달 |
+
+도구 실행 위치와 수동 runner 절차는 [Self Hosted Tool Runner](#self-hosted-tool-runner)를 보세요.
 
 ## 빠른 시작
 
@@ -287,14 +563,14 @@ python uninstaller.py --yes --archive
 |----|------|
 | `region` | AWS 리전 |
 | `claude_managed_agent_id` | Managed Agents agent ID |
-| `claude_managed_environment_id` | 기본: `.../project/default/anthropic-self-hosted`. AgentCore Runtime 사용 시 Runtime ARN ([전환 방법](#agentcore-runtime으로-바꾸기)) |
+| `claude_managed_environment_id` | 기본: `.../project/default/anthropic-self-hosted` ([Self Hosted Tool Runner](#self-hosted-tool-runner)). AgentCore Runtime 사용 시 Runtime ARN ([전환 방법](#agentcore-runtime으로-바꾸기)) |
 | `claude_managed_role_arn` | 세션에 전달하는 IAM role |
 | `claude_managed_api_role_arn` | API 서명용 AssumeRole (보통 role과 동일) |
 | `local_auth_bypass` | 로컬 User ID 로그인 허용 |
 | `claude_managed_system` | agent 시스템 프롬프트 (installer 생성 시) |
 | `agentcore_managed_agent_gateway_arn` | 프로젝트 Gateway (`managed-agent`: use-vault + websearch) ARN |
 
-SDK로 agent 생성이 실패하면 콘솔에서 agent를 만든 뒤 `claude_managed_agent_id`만 수동으로 넣으면 됩니다. environment는 아래 ARN으로 fallback됩니다 (의미는 [`anthropic-self-hosted` environment란?](#anthropic-self-hosted-environment란) 참고):
+SDK로 agent 생성이 실패하면 콘솔에서 agent를 만든 뒤 `claude_managed_agent_id`만 수동으로 넣으면 됩니다. environment는 아래 ARN으로 fallback됩니다 (의미는 [`anthropic-self-hosted` environment란?](#anthropic-self-hosted-environment란) · [Self Hosted Tool Runner](#self-hosted-tool-runner) 참고):
 
 `arn:aws:bedrock:{region}:{account}:project/default/anthropic-self-hosted`
 
@@ -569,10 +845,12 @@ claude-managed-agent/
     ├── chat.py / runtime_mode.py
     ├── claude_agent.py      # Managed Agents 클라이언트
     ├── managed_capabilities.py  # Skill/MCP 매핑
+    ├── workspace.py         # 업로드 파일과 task 작업 폴더
+    ├── tool_runner.py       # self-hosted tool runner
     ├── skills/              # Script 없는 skill들
     ├── skills.list / mcp.list
     ├── config.json
-    ├── api/                 # session / config / tasks / chat
+    ├── api/                 # session / config / tasks / chat / files
     └── web/                 # agent-skills React UI
 ```
 
@@ -580,7 +858,7 @@ claude-managed-agent/
 
 - Preview/Beta API는 변경될 수 있습니다.
 - Managed Agents는 상태형 세션이라 Anthropic 호스팅 경로의 ZDR/HIPAA BAA와는 별도 정책이 적용될 수 있습니다. Bedrock 데이터 처리는 AWS 문서를 따릅니다.
-- UI의 RAG/도면/그래프 등은 stub입니다. 채팅 + Managed Agents + Skill 주입 + Gateway MCP가 핵심입니다.
+- UI의 RAG/도면/그래프 등은 stub입니다. 채팅 + Managed Agents + Skill 주입 + Gateway MCP + self-hosted 파일 첨부가 핵심입니다.
 - Skill 스크립트(`skills/*/scripts`)가 샌드박스에 없으면 모델이 로컬 경로를 실행하지 못합니다. vault는 [옵션 A](#스크립트형-skill이-실패할-때-옵션-a--b)(`use-vault`), 일반 스크립트는 [옵션 B](#옵션-b--skill-패키지를-샌드박스에-마운트)를 보세요.
 
 ## 실행 결과

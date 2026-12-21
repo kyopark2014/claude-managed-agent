@@ -16,6 +16,7 @@ from botocore.exceptions import ClientError
 project_name = "claude-managed-agent"
 region = os.environ.get("AWS_REGION") or os.environ.get("AWS_DEFAULT_REGION") or "us-west-2"
 ROLE_NAME_PREFIX = "AmazonBedrockClaudeManagedAgentsServiceRole"
+TOOL_RUNNER_ROLE_NAME = "CmaSelfHostedToolRunnerRole-cmaui"
 MANAGED_AGENT_GATEWAY_NAME = "managed-agent"
 LEGACY_USE_VAULT_GATEWAY_NAME = "gateway-use-vault"
 MANAGED_AGENT_GATEWAY_ROLE = f"role-agentcore-gateway-managed-agent-for-{project_name}"
@@ -100,7 +101,9 @@ def delete_service_role(role_arn: str | None) -> None:
     if not name:
         logger.info("  No role ARN in config; skipping")
         return
-    if not name.startswith(ROLE_NAME_PREFIX):
+    if not (
+        name.startswith(ROLE_NAME_PREFIX) or name == TOOL_RUNNER_ROLE_NAME
+    ):
         logger.warning("  Role %s does not match expected prefix; skipping for safety", name)
         return
 
@@ -160,6 +163,7 @@ def clear_config_ids() -> None:
     cfg["claude_managed_agent_id"] = ""
     cfg["claude_managed_environment_id"] = ""
     cfg["claude_managed_role_arn"] = ""
+    cfg["claude_managed_tool_runner_role_arn"] = ""
     cfg.pop("installed_at", None)
     save_config(cfg)
     logger.info("Cleared Managed Agents IDs from %s", CONFIG_PATH)
@@ -447,6 +451,14 @@ def main() -> None:
             return
 
     delete_service_role(role_arn)
+    runner_role_arn = (cfg.get("claude_managed_tool_runner_role_arn") or "").strip()
+    if runner_role_arn or args.yes or confirm(
+        f"Delete tool runner role {TOOL_RUNNER_ROLE_NAME}?", default_no=True
+    ):
+        delete_service_role(
+            runner_role_arn
+            or f"arn:aws:iam::{account_id}:role/{TOOL_RUNNER_ROLE_NAME}"
+        )
     archive_managed_resources(cfg, archive=args.archive)
     delete_managed_agent_gateway(force=args.yes)
     delete_dedicated_runtime_mcp_gateways(force=args.yes)

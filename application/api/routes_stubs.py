@@ -45,13 +45,3 @@ def admin_dashboard():
 @router.post("/api/rag/upload")
 def rag_upload():
     raise HTTPException(status_code=501, detail="RAG upload is not enabled in this project")
-
-
-@router.post("/api/files/upload")
-def files_upload():
-    raise HTTPException(status_code=501, detail="File upload is not enabled in this project")
-
-
-@router.post("/api/files/load")
-def files_load():
-    raise HTTPException(status_code=501, detail="File load is not enabled in this project")

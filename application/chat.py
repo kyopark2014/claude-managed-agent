@@ -58,13 +58,7 @@ def run_agent(
         llmGatewayEnabled=llm_gateway_enabled,
         memoryEnabled=memory_enabled,
     )
-    _ = (runtime_session_id,)
-
     text_prompt = prompt or ""
-    if files:
-        text_prompt = (
-            f"{text_prompt}\n\n[Attached file refs: {', '.join(files)}]"
-        ).strip()
 
     if notification_queue is not None:
         notification_queue.reset()
@@ -75,5 +69,8 @@ def run_agent(
         notification_queue=notification_queue,
         skill_list=skill_list or [],
         mcp_servers=mcp_servers or [],
+        files=list(files or []),
+        user_id=user_id,
+        workspace_id=runtime_session_id,
     )
     return result, []

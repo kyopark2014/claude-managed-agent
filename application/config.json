@@ -52,5 +52,6 @@
   "last30days_mcp_region": "us-west-2",
   "agentcore_managed_agent_korea_weather_target_id": "DB0KAE9EOT",
   "agentcore_managed_agent_hr_advisor_target_id": "D0AMMPAQFI",
-  "agentcore_managed_agent_last30days_target_id": "TFJGIKK3YY"
+  "agentcore_managed_agent_last30days_target_id": "TFJGIKK3YY",
+  "claude_managed_tool_runner_role_arn": "arn:aws:iam::262976740991:role/CmaSelfHostedToolRunnerRole-cmaui"
 }

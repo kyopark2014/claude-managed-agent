@@ -866,3 +866,11 @@ claude-managed-agent/
 아래와 같이 last30days와 같은 Skills을 Claude Managed Agent를 이용할 수 있습니다.
 
 <img width="1261" height="588" alt="image" src="https://github.com/user-attachments/assets/9748efd3-bc1e-4aa0-a673-9d3b250059bd" />
+
+그림을 넣고 아래와 같이 질문을 하면 그림 내용을 파악하여 설명을 제공할 수 있습니다.
+
+<img width="756" height="409" alt="image" src="https://github.com/user-attachments/assets/6a3e970c-a514-4ed6-8d70-feb65138d22f" />
+
+아래와 같이 문서를 첨부하고 질문을 하면 문서를 읽고 답변을 할 수 있습니다.
+
+<img width="765" height="418" alt="image" src="https://github.com/user-attachments/assets/0b9a6789-e933-41bb-9671-53bd1c2717a9" />

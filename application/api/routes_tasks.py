@@ -78,6 +78,16 @@ def list_tasks(request: Request, limit: int = 100):
     return {"tasks": [_normalize_task_gateways(t) for t in tasks]}
 
 
+@router.get("/search")
+def search_tasks(request: Request, q: str = "", limit: int = 50):
+    user_id = require_user_id(request)
+    query = (q or "").strip()
+    if not query:
+        return {"tasks": []}
+    tasks = task_store.search_tasks(user_id, query, limit=limit)
+    return {"tasks": [_normalize_task_gateways(t) for t in tasks]}
+
+
 @router.post("")
 def create_task(body: TaskCreate, request: Request):
     user_id = require_user_id(request)

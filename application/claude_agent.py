@@ -21,6 +21,8 @@ logger = logging.getLogger("claude_agent")
 
 # Bedrock Managed Agents require inference profile IDs.
 MODEL_MAP: dict[str, str] = {
+    "Claude 5.6 Opus": "us.anthropic.claude-opus-5-6",
+    "Claude 5.6 Sonnet": "us.anthropic.claude-sonnet-5-6",
     "Claude 5.5 Opus": "us.anthropic.claude-opus-5-5",
     "Claude 5.5 Sonnet": "us.anthropic.claude-sonnet-5-5",
     "Claude 5.0 Sonnet": "us.anthropic.claude-sonnet-5",

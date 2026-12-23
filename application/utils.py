@@ -74,16 +74,16 @@ def filter_to_available(names: list[str] | None, available: list[str]) -> list[s
     return out
 
 
-# Former UI aliases for targets under the shared ``managed-agent`` Gateway.
+# Former UI aliases for targets under the shared ``agent-gateway`` Gateway.
 _LEGACY_GATEWAY_ALIASES = frozenset({"websearch", "use-vault", "search-note"})
-_DEFAULT_GATEWAY = "managed-agent"
+_DEFAULT_GATEWAY = "agent-gateway"
 
 
 def normalize_gateway_selection(
     names: list[str] | None,
     available: list[str] | None = None,
 ) -> list[str]:
-    """Map legacy target aliases → managed-agent; filter; default if empty."""
+    """Map legacy target aliases → agent-gateway; filter; default if empty."""
     catalog = available if available is not None else load_capability_list("mcp.list")
     mapped: list[str] = []
     for name in names or []:

@@ -23,19 +23,19 @@ _APPLICATION_DIR = os.path.dirname(os.path.abspath(__file__))
 SKILLS_DIR = os.path.join(_APPLICATION_DIR, "skills")
 
 # Settings «Gateway» list (mcp.list) — selectable AgentCore Gateways only.
-# Tool MCPs live as targets under ``managed-agent``, not as separate UI entries.
-GATEWAY_UI_NAMES = frozenset({"managed-agent"})
+# Tool MCPs live as targets under ``agent-gateway``, not as separate UI entries.
+GATEWAY_UI_NAMES = frozenset({"agent-gateway"})
 
 _MANAGED_AGENT_GATEWAY_KEYS = {
     "arn_key": "agentcore_managed_agent_gateway_arn",
     "id_key": "agentcore_managed_agent_gateway_id",
     "url_key": "agentcore_managed_agent_gateway_url",
     "name_key": "agentcore_managed_agent_gateway_name",
-    "default_name": "managed-agent",
+    "default_name": "agent-gateway",
 }
 
 GATEWAY_MCP_MAP: dict[str, dict[str, str]] = {
-    "managed-agent": {**_MANAGED_AGENT_GATEWAY_KEYS},
+    "agent-gateway": {**_MANAGED_AGENT_GATEWAY_KEYS},
     # Legacy aliases still resolve to the same Gateway if an old task selects them.
     "use-vault": {**_MANAGED_AGENT_GATEWAY_KEYS},
     "websearch": {**_MANAGED_AGENT_GATEWAY_KEYS},
@@ -98,8 +98,8 @@ def _gateway_arn_from_config(cfg: dict[str, Any], mapping: dict[str, str]) -> st
         arn = (cfg.get(key) or "").strip()
         if arn:
             return arn
-    # Legacy aliases only when this mapping is the shared managed-agent Gateway.
-    if mapping.get("default_name") == "managed-agent":
+    # Legacy aliases only when this mapping is the shared agent-gateway Gateway.
+    if mapping.get("default_name") == "agent-gateway":
         for key in (
             "agentcore_use_vault_gateway_arn",
             "agentcore_websearch_gateway_arn",
@@ -108,7 +108,7 @@ def _gateway_arn_from_config(cfg: dict[str, Any], mapping: dict[str, str]) -> st
             if arn:
                 return arn
     id_keys = [mapping["id_key"]]
-    if mapping.get("default_name") == "managed-agent":
+    if mapping.get("default_name") == "agent-gateway":
         id_keys.extend(
             ["agentcore_use_vault_gateway_id", "agentcore_websearch_gateway_id"]
         )
@@ -136,12 +136,12 @@ def resolve_gateway_mcp_servers(
     """Build Bedrock CMA mcp_servers entries for selected AgentCore gateways.
 
     Each UI MCP maps to its own Gateway ARN; shared aliases (use-vault/websearch)
-    dedupe onto managed-agent.
+    dedupe onto agent-gateway.
     """
     cfg = utils.load_config()
     wanted = {
         n.strip()
-        for n in (selected or ["managed-agent"])
+        for n in (selected or ["agent-gateway"])
         if n and str(n).strip()
     }
     servers: list[dict[str, Any]] = []
@@ -159,7 +159,7 @@ def resolve_gateway_mcp_servers(
         name = cfg.get(mapping["name_key"]) or mapping["default_name"]
         server_name = str(name).strip().replace("gateway-", "") or mapping["default_name"]
         # Prefer the UI selection name for dedicated 1:1 Runtime MCP Gateways.
-        if mapping["default_name"] != "managed-agent":
+        if mapping["default_name"] != "agent-gateway":
             server_name = mapping["default_name"]
         servers.append(
             {
@@ -255,8 +255,8 @@ def augment_mcp_for_skills(
 def build_use_vault_prompt_hint(mcp_servers: list[str] | None) -> str:
     """Short runtime hint so the model passes actor_id on vault MCP tools."""
     names = {(n or "").strip() for n in (mcp_servers or [])}
-    # managed-agent Gateway includes the use-vault target; legacy alias still works.
-    if not (names & {"managed-agent", "use-vault"}):
+    # agent-gateway Gateway includes the use-vault target; legacy alias still works.
+    if not (names & {"agent-gateway", "use-vault"}):
         return ""
     actor = DEFAULT_VAULT_ACTOR_ID
     cfg_actor = ""
@@ -269,7 +269,7 @@ def build_use_vault_prompt_hint(mcp_servers: list[str] | None) -> str:
     if cfg_actor:
         actor = cfg_actor
     return (
-        "## managed-agent Gateway (use-vault + search-note targets)\n"
+        "## agent-gateway Gateway (use-vault + search-note targets)\n"
         "Vault notes live in ob-note.\n"
         "- CRUD / full-text: MCP tools `vault_search`, `vault_read`, `vault_list`, "
         "`vault_write`, …\n"
@@ -296,10 +296,10 @@ def compose_turn_prompt(
 
 
 def import_gateway_settings_from_agent_skills() -> dict[str, Any]:
-    """Copy AgentCore managed-agent gateway / use-vault fields from sibling repos.
+    """Copy AgentCore agent-gateway gateway / use-vault fields from sibling repos.
 
     Preference order: managed-agents-for-openai → agent-skills → ob-note.
-    Sibling ``agentcore_websearch_*`` entries that name ``managed-agent`` are
+    Sibling ``agentcore_websearch_*`` entries that name ``agent-gateway`` are
     promoted into ``agentcore_managed_agent_gateway_*``.
     """
     import json
@@ -412,9 +412,9 @@ def import_gateway_settings_from_agent_skills() -> dict[str, Any]:
             if value:
                 updates[key] = value
 
-    # Promote legacy websearch keys when they already point at managed-agent.
+    # Promote legacy websearch keys when they already point at agent-gateway.
     ws_name = (updates.get("agentcore_websearch_gateway_name") or "").strip()
-    if ws_name == "managed-agent" or (
+    if ws_name == "agent-gateway" or (
         updates.get("agentcore_websearch_gateway_id")
         and not updates.get("agentcore_managed_agent_gateway_id")
     ):
@@ -423,7 +423,7 @@ def import_gateway_settings_from_agent_skills() -> dict[str, Any]:
             dst_key = f"agentcore_managed_agent_gateway_{suffix}"
             if updates.get(src_key) and not updates.get(dst_key):
                 updates[dst_key] = updates[src_key]
-        updates.setdefault("agentcore_managed_agent_gateway_name", "managed-agent")
+        updates.setdefault("agentcore_managed_agent_gateway_name", "agent-gateway")
 
     gateway_id = (
         updates.get("agentcore_managed_agent_gateway_id")
@@ -443,11 +443,11 @@ def import_gateway_settings_from_agent_skills() -> dict[str, Any]:
         updates.setdefault("agentcore_managed_agent_gateway_arn", arn)
         updates.setdefault("agentcore_websearch_gateway_arn", arn)
         updates.setdefault("agentcore_use_vault_gateway_arn", arn)
-        updates.setdefault("agentcore_managed_agent_gateway_name", "managed-agent")
+        updates.setdefault("agentcore_managed_agent_gateway_name", "agent-gateway")
         updates.setdefault("agentcore_managed_agent_gateway_id", gateway_id)
         updates.setdefault("agentcore_managed_agent_gateway_region", gw_region)
         for alias in ("websearch", "use_vault"):
-            updates.setdefault(f"agentcore_{alias}_gateway_name", "managed-agent")
+            updates.setdefault(f"agentcore_{alias}_gateway_name", "agent-gateway")
             updates.setdefault(f"agentcore_{alias}_gateway_id", gateway_id)
             updates.setdefault(f"agentcore_{alias}_gateway_region", gw_region)
             updates.setdefault(

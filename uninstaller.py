@@ -17,9 +17,9 @@ project_name = "claude-managed-agent"
 region = os.environ.get("AWS_REGION") or os.environ.get("AWS_DEFAULT_REGION") or "us-west-2"
 ROLE_NAME_PREFIX = "AmazonBedrockClaudeManagedAgentsServiceRole"
 TOOL_RUNNER_ROLE_NAME = "CmaSelfHostedToolRunnerRole-cmaui"
-MANAGED_AGENT_GATEWAY_NAME = "managed-agent"
+MANAGED_AGENT_GATEWAY_NAME = "agent-gateway"
 LEGACY_USE_VAULT_GATEWAY_NAME = "gateway-use-vault"
-MANAGED_AGENT_GATEWAY_ROLE = f"role-agentcore-gateway-managed-agent-for-{project_name}"
+MANAGED_AGENT_GATEWAY_ROLE = f"role-agentcore-agent-gateway-for-{project_name}"
 LEGACY_USE_VAULT_GATEWAY_ROLE = f"role-agentcore-gateway-use-vault-for-{project_name}"
 
 WORKING_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -185,7 +185,7 @@ def _find_gateway_id(control, name: str) -> str | None:
 
 
 def _sibling_repos_referencing_gateway(gateway_id: str) -> list[str]:
-    """Return sibling project paths that still point at this managed-agent Gateway."""
+    """Return sibling project paths that still point at this agent-gateway Gateway."""
     if not gateway_id:
         return []
     siblings = [
@@ -226,7 +226,7 @@ def _sibling_repos_referencing_gateway(gateway_id: str) -> list[str]:
 
 
 def delete_managed_agent_gateway(*, force: bool = False) -> None:
-    """Delete project Gateway ``managed-agent`` (+ legacy gateway-use-vault).
+    """Delete project Gateway ``agent-gateway`` (+ legacy gateway-use-vault).
 
     Checks sibling repos (managed-agents-for-openai, agent-skills) that import
     this Gateway. Always prompts unless ``force`` (``--yes``). Default answer is No.
@@ -243,13 +243,13 @@ def delete_managed_agent_gateway(*, force: bool = False) -> None:
 
     legacy_id = _find_gateway_id(control, LEGACY_USE_VAULT_GATEWAY_NAME) or ""
     if not gateway_id and not legacy_id:
-        logger.info("  No managed-agent / legacy use-vault gateway found; skipping")
+        logger.info("  No agent-gateway / legacy use-vault gateway found; skipping")
         return
 
     refs = _sibling_repos_referencing_gateway(gateway_id)
     if refs:
         logger.warning(
-            "  Sibling repos still reference managed-agent Gateway %s:",
+            "  Sibling repos still reference agent-gateway Gateway %s:",
             gateway_id or MANAGED_AGENT_GATEWAY_NAME,
         )
         for path in refs:

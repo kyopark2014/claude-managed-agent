@@ -73,7 +73,7 @@ Anthropic이 Claude에 맞춰 튜닝한 **매니지드 에이전트 하네스**�
 | **Events** | 사용자 메시지·툴 결과·상태 (SSE) |
 
 내장 도구: Bash, 파일 읽기/쓰기/편집, MCP(AgentCore Gateway).  
-Bedrock CMA에서는 Anthropic 호스팅의 `web_search` / `web_fetch` 내장 도구가 **미지원**이라, 웹 검색은 AgentCore Gateway **`managed-agent`**(내부 `websearch` 타깃)로 대체합니다. (상세: [Skills / MCP / 모델 사용법](#skills--mcp--모델-사용법))
+Bedrock CMA에서는 Anthropic 호스팅의 `web_search` / `web_fetch` 내장 도구가 **미지원**이라, 웹 검색은 AgentCore Gateway **`agent-gateway`**(내부 `websearch` 타깃)로 대체합니다. (상세: [Skills / MCP / 모델 사용법](#skills--mcp--모델-사용법))
 
 ### AWS에서의 제공 형태
 
@@ -568,7 +568,7 @@ python uninstaller.py --yes --archive
 | `claude_managed_api_role_arn` | API 서명용 AssumeRole (보통 role과 동일) |
 | `local_auth_bypass` | 로컬 User ID 로그인 허용 |
 | `claude_managed_system` | agent 시스템 프롬프트 (installer 생성 시) |
-| `agentcore_managed_agent_gateway_arn` | 프로젝트 Gateway (`managed-agent`: use-vault + websearch) ARN |
+| `agentcore_managed_agent_gateway_arn` | 프로젝트 Gateway (`agent-gateway`: use-vault + websearch) ARN |
 
 SDK로 agent 생성이 실패하면 콘솔에서 agent를 만든 뒤 `claude_managed_agent_id`만 수동으로 넣으면 됩니다. environment는 아래 ARN으로 fallback됩니다 (의미는 [`anthropic-self-hosted` environment란?](#anthropic-self-hosted-environment란) · [Self Hosted Tool Runner](#self-hosted-tool-runner) 참고):
 
@@ -685,25 +685,25 @@ turn_prompt = managed_capabilities.compose_prompt_with_skills(prompt, skill_list
 | **A. use-vault MCP (Gateway)** | vault를 AgentCore Gateway MCP로 붙임. 스크립트 불필요 | **권장 · 현재 적용** |
 | **B. Skill 스크립트 마운트** | S3/`sandbox_path`로 `skills/`를 샌드박스에 올림 | 스크립트형 Skill 전반이 필요할 때 |
 
-#### 옵션 A — `managed-agent` Gateway MCP (권장)
+#### 옵션 A — `agent-gateway` Gateway MCP (권장)
 
 1. ob-note `use-vault` AgentCore **Runtime**이 이미 있어야 합니다 (`ob-note/MCP/use-vault`).
-2. installer가 프로젝트 IAM Gateway **`managed-agent`**를 만들고(없으면 생성) 타깃을 붙입니다. MCP `supportedVersions`는 `2025-03-26`, `2025-06-18`, `2025-11-25`, `2026-07-28`입니다.
+2. installer가 프로젝트 IAM Gateway **`agent-gateway`**를 만들고(없으면 생성) 타깃을 붙입니다. MCP `supportedVersions`는 `2025-03-26`, `2025-06-18`, `2025-11-25`, `2026-07-28`입니다.
    - `use-vault` → Runtime MCP URL (형제 `ob-note/MCP/use-vault`)  
    - `search-note` → Runtime MCP URL (형제 `ob-note/MCP/search-note`)  
    - `websearch` → AgentCore managed web-search connector
 3. `config.json`에 `agentcore_managed_agent_gateway_arn` 등이 기록됩니다.
-4. `GATEWAY_MCP_MAP` + `mcp.list`의 **`managed-agent`**로 UI에 노출됩니다. vault·그래프검색·웹검색은 Gateway 내부 타깃으로 포함됩니다.
-5. vault 작업은 Settings에서 **managed-agent** Gateway를 선택한 뒤 `vault_search` / `vault_read` 등을 쓰고, `actor_id=kyopark2014@gmail.com`을 넘깁니다.
+4. `GATEWAY_MCP_MAP` + `mcp.list`의 **`agent-gateway`**로 UI에 노출됩니다. vault·그래프검색·웹검색은 Gateway 내부 타깃으로 포함됩니다.
+5. vault 작업은 Settings에서 **agent-gateway** Gateway를 선택한 뒤 `vault_search` / `vault_read` 등을 쓰고, `actor_id=kyopark2014@gmail.com`을 넘깁니다.
 
 ```text
-Settings «Gateway»: managed-agent
+Settings «Gateway»: agent-gateway
         │
         ▼
-CMA session  mcp_servers=[managed-agent]
+CMA session  mcp_servers=[agent-gateway]
         │
         ▼
-managed-agent Gateway targets
+agent-gateway Gateway targets
    ├─ use-vault / search-note / websearch
    └─ korea_weather / hr_advisor / last30days
 ```
@@ -717,7 +717,7 @@ python installer.py   # ensure_managed_agent_gateway 포함
 삭제 시 Gateway는 **별도 확인**이며 기본값은 **No**입니다.
 
 ```bash
-python uninstaller.py          # IAM role [y/N], Gateway managed-agent [y/N] (default No)
+python uninstaller.py          # IAM role [y/N], Gateway agent-gateway [y/N] (default No)
 python uninstaller.py --yes    # 확인 생략 (Gateway 포함 삭제)
 ```
 
@@ -775,7 +775,7 @@ aws s3 sync /tmp/anthropic-skills/skills/xlsx s3://BUCKET/cma-skills/xlsx/
 | 유지 | 삭제 후보 |
 |------|-----------|
 | knowledge-only (`SKILL.md`만, 스크립트 불필요) | `scripts/`가 있고 **옵션 B 마운트 계획이 없는** Skill |
-| vault는 **managed-agent** Gateway(use-vault 타깃) | pptx/xlsx 등 — **마운트 없이** 로컬에만 두면 실행 불가 |
+| vault는 **agent-gateway** Gateway(use-vault 타깃) | pptx/xlsx 등 — **마운트 없이** 로컬에만 두면 실행 불가 |
 
 pptx/xlsx를 쓰려면 삭제하지 말고 **위 옵션 B(또는 MCP 대체)** 를 먼저 준비하세요.  
 정리 시 `application/skills/<name>/` 삭제 후 `application/skills.list`에서도 해당 줄을 제거합니다.
@@ -785,9 +785,9 @@ pptx/xlsx를 쓰려면 삭제하지 말고 **위 옵션 B(또는 MCP 대체)** �
 Bedrock CMA MCP는 **AgentCore Gateway ARN**만 받습니다. UI 이름 → config 키 매핑:
 
 ```python
-# application/managed_capabilities.py — UI는 managed-agent만 (use-vault/websearch는 내부 타깃·레거시 별칭)
+# application/managed_capabilities.py — UI는 agent-gateway만 (use-vault/websearch는 내부 타깃·레거시 별칭)
 GATEWAY_MCP_MAP = {
-    "managed-agent": {..., "default_name": "managed-agent"},
+    "agent-gateway": {..., "default_name": "agent-gateway"},
 }
 ```
 
@@ -797,12 +797,12 @@ GATEWAY_MCP_MAP = {
 # resolve_gateway_mcp_servers → 세션 overrides
 mcp_servers=[{
   "type": "aws_agentcore_gateway",
-  "name": "managed-agent",
-  "gateway_arn": "arn:aws:bedrock-agentcore:us-west-2:ACCOUNT:gateway/managed-agent-...",
+  "name": "agent-gateway",
+  "gateway_arn": "arn:aws:bedrock-agentcore:us-west-2:ACCOUNT:gateway/agent-gateway-...",
 }]
 tools=[
   {"type": "agent_toolset_20260401", ...},  # bash/read/write/edit/glob/grep
-  {"type": "mcp_toolset", "mcp_server_name": "managed-agent"},
+  {"type": "mcp_toolset", "mcp_server_name": "agent-gateway"},
 ]
 ```
 
@@ -819,12 +819,12 @@ tools=[
 
 - installer가 형제 프로젝트 `agent-skills`에서 **skills 패키지 + skills.list**를 동기화하고, websearch / use-vault Gateway ARN을 `config.json`에 가져오거나 생성합니다.
 - `use-aws`, `memory`, `tavily` 같은 **로컬 stdio MCP**는 Bedrock CMA에 직접 붙일 수 없습니다. Gateway로 올린 뒤 위 절차를 따르세요.
-- vault/웹검색은 Settings **Gateway**에서 **managed-agent**를 선택하세요.
+- vault/웹검색은 Settings **Gateway**에서 **agent-gateway**를 선택하세요.
 
 ### UI에서 쓰는 순서
 
 1. Task 사이드바에서 **Model** / **Skills** / **Gateway** 선택  
-   - Gateway: **managed-agent** (use-vault / search-note / websearch / … 타깃)
+   - Gateway: **agent-gateway** (use-vault / search-note / websearch / … 타깃)
 2. 메시지 전송
 3. 서버 로그에 `Skills attached: …`, `MCP selected: …` 가 보이면 반영된 것입니다
 

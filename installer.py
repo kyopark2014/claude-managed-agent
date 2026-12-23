@@ -390,7 +390,7 @@ def sync_skills_from_agent_skills() -> None:
     )
 
 
-MANAGED_AGENT_GATEWAY_NAME = "managed-agent"
+MANAGED_AGENT_GATEWAY_NAME = "agent-gateway"
 # Keep handshake versions so older MCP clients still connect. 2026-07-28 is
 # required for the SDK auto-mode `server/discover` probe (otherwise HTTP 400).
 MCP_SUPPORTED_VERSIONS = (
@@ -403,8 +403,11 @@ LEGACY_USE_VAULT_GATEWAY_NAME = "gateway-use-vault"
 USE_VAULT_TARGET_NAME = "use-vault"
 SEARCH_NOTE_TARGET_NAME = "search-note"
 WEBSEARCH_TARGET_NAME = "websearch"
+AWS_DOCUMENT_TARGET_NAME = "aws-document"
+AWS_DOCUMENT_TARGET_DESCRIPTION = "search AWS Document"
+AWS_DOCUMENT_MCP_URL = "https://knowledge-mcp.global.api.aws"  # public, no auth
 USE_VAULT_DEFAULT_ACTOR = "kyopark2014@gmail.com"
-MANAGED_AGENT_GATEWAY_ROLE = f"role-agentcore-gateway-managed-agent-for-{project_name}"
+MANAGED_AGENT_GATEWAY_ROLE = f"role-agentcore-agent-gateway-for-{project_name}"
 
 # Dedicated 1:1 MCP Gateways — one selectable mcp.list entry each.
 # AgentCore Gateway ``name`` allows only [0-9a-zA-Z]- — use gateway_name with hyphens.
@@ -942,23 +945,26 @@ def _ensure_mcp_runtime_target(
     target_name: str,
     description: str,
     mcp_url: str,
+    no_auth: bool = False,
 ) -> str:
     target = next(
         (t for t in _list_gateway_targets(control, gateway_id) if t.get("name") == target_name),
         None,
     )
     target_configuration = {"mcp": {"mcpServer": {"endpoint": mcp_url}}}
-    credential_provider_configurations = [
-        {
-            "credentialProviderType": "GATEWAY_IAM_ROLE",
-            "credentialProvider": {
-                "iamCredentialProvider": {
-                    "service": "bedrock-agentcore",
-                    "region": region,
-                }
-            },
-        }
-    ]
+    credential_kwargs: dict[str, Any] = {}
+    if not no_auth:
+        credential_kwargs["credentialProviderConfigurations"] = [
+            {
+                "credentialProviderType": "GATEWAY_IAM_ROLE",
+                "credentialProvider": {
+                    "iamCredentialProvider": {
+                        "service": "bedrock-agentcore",
+                        "region": region,
+                    }
+                },
+            }
+        ]
     if target and target.get("status") == "FAILED":
         _delete_gateway_target_wait(control, gateway_id, target["targetId"])
         target = None
@@ -969,7 +975,7 @@ def _ensure_mcp_runtime_target(
             name=target_name,
             description=description,
             targetConfiguration=target_configuration,
-            credentialProviderConfigurations=credential_provider_configurations,
+            **credential_kwargs,
         )
         target_id = created["targetId"]
         logger.info("✓ Created gateway target %s: %s → %s", target_name, target_id, mcp_url)
@@ -981,7 +987,7 @@ def _ensure_mcp_runtime_target(
             name=target_name,
             description=description,
             targetConfiguration=target_configuration,
-            credentialProviderConfigurations=credential_provider_configurations,
+            **credential_kwargs,
         )
         logger.info("✓ Updated gateway target %s: %s", target_name, target_id)
 
@@ -1052,7 +1058,7 @@ def _ensure_websearch_target(control, gateway_id: str) -> str:
 
 
 def _delete_legacy_use_vault_gateway(control) -> None:
-    """Remove renamed gateway-use-vault after managed-agent is ready."""
+    """Remove renamed gateway-use-vault after agent-gateway is ready."""
     legacy_id = _find_gateway_by_name(control, LEGACY_USE_VAULT_GATEWAY_NAME)
     if not legacy_id:
         return
@@ -1071,7 +1077,7 @@ def _delete_legacy_use_vault_gateway(control) -> None:
 
 
 def _extra_managed_agent_runtimes() -> list[tuple[str, str, str]]:
-    """Return [(target_name, runtime_arn, mcp_url)] for optional managed-agent targets."""
+    """Return [(target_name, runtime_arn, mcp_url)] for optional agent-gateway targets."""
     out: list[tuple[str, str, str]] = []
     for spec in DEDICATED_RUNTIME_MCPS:
         if spec.get("kind") != "runtime":
@@ -1083,14 +1089,14 @@ def _extra_managed_agent_runtimes() -> list[tuple[str, str, str]]:
             out.append((spec["target_name"], arn, url))
         else:
             logger.warning(
-                "managed-agent will omit target %s (runtime ARN/URL missing)",
+                "agent-gateway will omit target %s (runtime ARN/URL missing)",
                 spec["name"],
             )
     return out
 
 
 def ensure_managed_agent_gateway() -> dict[str, str]:
-    """Create/reuse IAM Gateway ``managed-agent`` with Runtime + websearch targets.
+    """Create/reuse IAM Gateway ``agent-gateway`` with Runtime + websearch targets.
 
     Settings exposes this single Gateway; tool MCPs are targets under it
     (use-vault, search-note, websearch, korea_weather, hr_advisor, last30days).
@@ -1100,7 +1106,7 @@ def ensure_managed_agent_gateway() -> dict[str, str]:
     extra_runtimes = _extra_managed_agent_runtimes()
     if not runtime_arn or not mcp_url:
         logger.warning(
-            "use-vault runtime ARN/URL missing — skip managed-agent gateway "
+            "use-vault runtime ARN/URL missing — skip agent-gateway gateway "
             "(deploy ob-note/MCP/use-vault first)"
         )
         return {}
@@ -1157,7 +1163,7 @@ def ensure_managed_agent_gateway() -> dict[str, str]:
 
     iam_client.put_role_policy(
         RoleName=role_name,
-        PolicyName=f"gateway-managed-agent-policy-for-{project_name}",
+        PolicyName=f"agent-gateway-policy-for-{project_name}",
         PolicyDocument=json.dumps(
             {
                 "Version": "2012-10-17",
@@ -1256,6 +1262,14 @@ def ensure_managed_agent_gateway() -> dict[str, str]:
             description=f"AgentCore Runtime MCP target {tname}",
             mcp_url=eurl,
         )
+    aws_document_target_id = _ensure_mcp_runtime_target(
+        control,
+        gateway_id=gateway_id,
+        target_name=AWS_DOCUMENT_TARGET_NAME,
+        description=AWS_DOCUMENT_TARGET_DESCRIPTION,
+        mcp_url=AWS_DOCUMENT_MCP_URL,
+        no_auth=True,
+    )
     websearch_target_id = _ensure_websearch_target(control, gateway_id)
 
     gateway_arn = gateway.get("gatewayArn") or (
@@ -1271,6 +1285,7 @@ def ensure_managed_agent_gateway() -> dict[str, str]:
         "agentcore_managed_agent_gateway_role": role_arn,
         "agentcore_managed_agent_use_vault_target_id": vault_target_id,
         "agentcore_managed_agent_websearch_target_id": websearch_target_id,
+        "agentcore_managed_agent_aws_document_target_id": aws_document_target_id,
         # Legacy aliases so older docs/code keep working.
         "agentcore_use_vault_gateway_name": MANAGED_AGENT_GATEWAY_NAME,
         "agentcore_use_vault_gateway_id": gateway_id,
@@ -1312,9 +1327,10 @@ def ensure_managed_agent_gateway() -> dict[str, str]:
     if search_target_id:
         target_names.append("search-note")
     target_names.extend(extra_target_ids)
+    target_names.append(AWS_DOCUMENT_TARGET_NAME)
     target_names.append("websearch")
     logger.info(
-        "✓ managed-agent Gateway READY (%s): %s",
+        "✓ agent-gateway Gateway READY (%s): %s",
         " + ".join(target_names),
         gateway_url or gateway_arn,
     )
@@ -1342,12 +1358,12 @@ ensure_use_vault_gateway = ensure_managed_agent_gateway
 
 
 def ensure_managed_agent_mcp_list_and_favorites() -> None:
-    """Keep Settings Gateway list to ``managed-agent`` only (targets live under it)."""
-    required = ("managed-agent",)
+    """Keep Settings Gateway list to ``agent-gateway`` only (targets live under it)."""
+    required = ("agent-gateway",)
     mcp_path = os.path.join(WORKING_DIR, "application", "mcp.list")
     header = [
         "# Settings «Gateway» — selectable AgentCore Gateways only",
-        "# managed-agent targets: use-vault, search-note, websearch,",
+        "# agent-gateway targets: use-vault, search-note, websearch,",
         "#   korea_weather, hr_advisor, last30days",
     ]
     existing_comments: list[str] = []
@@ -1373,7 +1389,7 @@ def ensure_managed_agent_mcp_list_and_favorites() -> None:
     comments = existing_comments or header
     with open(mcp_path, "w", encoding="utf-8") as f:
         f.write("\n".join([*comments, *active]) + "\n")
-    logger.info("✓ Ensured managed-agent in application/mcp.list")
+    logger.info("✓ Ensured agent-gateway in application/mcp.list")
 
     fav_path = os.path.join(WORKING_DIR, "application", "favorite_tools.json")
     fav: dict[str, Any] = {"MCP": [], "SKILL": []}
@@ -1410,7 +1426,7 @@ def ensure_managed_agent_mcp_list_and_favorites() -> None:
 
 
 def import_capability_config() -> None:
-    """Pull managed-agent Gateway settings from sibling repos, then ensure Gateways."""
+    """Pull agent-gateway Gateway settings from sibling repos, then ensure Gateways."""
     sys.path.insert(0, WORKING_DIR)
     from application.managed_capabilities import import_gateway_settings_from_agent_skills
 
@@ -1420,7 +1436,7 @@ def import_capability_config() -> None:
     updates = import_gateway_settings_from_agent_skills()
     if updates:
         cfg = load_config()
-        # Sibling may already own managed-agent — prefer imported IDs, then ensure.
+        # Sibling may already own agent-gateway — prefer imported IDs, then ensure.
         cfg.update(updates)
         save_config(cfg)
         arn = (
@@ -1429,14 +1445,14 @@ def import_capability_config() -> None:
             or ""
         )
         logger.info(
-            "Imported managed-agent / vault settings from sibling repos (arn=%s)",
+            "Imported agent-gateway / vault settings from sibling repos (arn=%s)",
             arn or "(none)",
         )
     else:
-        logger.info("No sibling managed-agent gateway settings found to import")
+        logger.info("No sibling agent-gateway gateway settings found to import")
 
     logger.info(
-        "Ensuring managed-agent Gateway "
+        "Ensuring agent-gateway Gateway "
         "(use-vault / search-note / websearch / korea_weather / hr_advisor / last30days)…"
     )
     ensure_managed_agent_gateway()
@@ -1476,7 +1492,7 @@ def create_managed_agent_resources(role_arn: str) -> tuple[str, str]:
             model_id=DEFAULT_MODEL_ID,
             system=DEFAULT_SYSTEM,
             account_id=account_id,
-            mcp_names=["managed-agent"],
+            mcp_names=["agent-gateway"],
             preferred_id=preferred_id,
         )
         logger.info("✓ Agent: %s", agent_id)

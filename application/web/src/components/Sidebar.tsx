@@ -127,14 +127,14 @@ export function Sidebar({
   const skills = activeTask?.skills ?? config?.default_skills ?? [];
   const mcpCatalog = config?.mcp_servers ?? [];
   // Gateway picker shows only mcp.list. Legacy aliases (websearch/use-vault) are
-  // ignored; if nothing valid is selected, default to managed-agent.
+  // ignored; if nothing valid is selected, default to agent-gateway.
   const rawGateways = activeTask?.mcp_servers ?? config?.default_mcp_servers ?? [];
   const filteredGateways = rawGateways.filter((name) => mcpCatalog.includes(name));
   const mcpServers =
     filteredGateways.length > 0
       ? filteredGateways
-      : mcpCatalog.includes("managed-agent")
-        ? ["managed-agent"]
+      : mcpCatalog.includes("agent-gateway")
+        ? ["agent-gateway"]
         : filteredGateways;
   const mcpOptions = mcpCatalog;
   const modelName = activeTask?.model_name ?? config?.default_model ?? "";
